@@ -8,6 +8,16 @@ from secret_guard.cli import app
 
 runner = CliRunner()
 
+
+def _combined_output(result):
+    """Stdout + stderr across click versions (separate capture in 8.2+)."""
+    parts = [result.output]
+    try:
+        parts.append(result.stderr)
+    except (ValueError, AttributeError):
+        pass
+    return "\n".join(parts)
+
 AWS_KEY = "AKIA" + "1234567890ABCDEF"  # nosecret
 
 
@@ -70,7 +80,7 @@ def test_install(git_repo, monkeypatch):
     assert hook.exists()
     content = hook.read_text(encoding="utf-8")
     assert "-m secret_guard scan" in content
-    assert sys.executable in content
+    assert sys.executable.replace("\\", "/") in content
     if sys.platform != "win32":
         assert os.access(hook, os.X_OK)
     # Idempotent.
@@ -101,6 +111,43 @@ def test_init(git_repo, monkeypatch):
     result2 = runner.invoke(app, ["init"])
     assert result2.exit_code == 0
     assert config.read_text(encoding="utf-8") == "custom: true\n"
+
+
+def test_scan_empty_forbidden_file_flagged(git_repo, monkeypatch):
+    # Bug fix: a staged empty .env has no added lines but must still be
+    # flagged as a forbidden filename.
+    (git_repo / ".env").touch()
+    git(git_repo, "add", ".env")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan"])
+    assert result.exit_code == 1
+    assert "forbidden" in result.output.lower()
+
+
+def test_scan_deletion_only_forbidden_file_flagged(git_repo, monkeypatch):
+    stage(git_repo, ".env", "SECRET=1\n")
+    git(git_repo, "commit", "-q", "-m", "init")
+    (git_repo / ".env").write_text("", encoding="utf-8")  # truncation: deletion-only diff
+    git(git_repo, "add", ".env")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan"])
+    assert result.exit_code == 1
+    assert "forbidden" in result.output.lower()
+
+
+def test_scan_no_staged_alone_is_error(git_repo, monkeypatch):
+    stage(git_repo, "app.py", "print('hello')\n")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan", "--no-staged"])
+    assert result.exit_code == 2
+    assert "--no-staged" in _combined_output(result)
+
+
+def test_scan_all_with_diff_is_error(git_repo, monkeypatch):
+    stage(git_repo, "app.py", "print('hello')\n")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan", "--all", "--diff", "HEAD"])
+    assert result.exit_code == 2
 
 
 def test_version():

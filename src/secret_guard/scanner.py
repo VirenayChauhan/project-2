@@ -1,11 +1,13 @@
 """Scan orchestration: filtering, suppression, and finding assembly.
 
-Pipeline per added line:
-  1. Forbidden-filename check (once per file; always wins over ignores).
-  2. Built-in + user ignore patterns (lockfiles, binaries, globs).
-  3. `# nosecret` inline suppression.
-  4. Regex engine, then entropy engine on the remaining spans.
-  5. Redacted snippet built from all matched spans (raw content never
+Pipeline per scan:
+  1. Forbidden-filename check, once per file (always wins over ignores;
+     covers files with no added lines: empty new files, deletion-only
+     changes, pure renames).
+  2. Per added line: built-in + user ignore patterns (lockfiles,
+     binaries, globs), then `# nosecret` inline suppression.
+  3. Regex engine, then entropy engine on the remaining spans.
+  4. Redacted snippet built from all matched spans (raw content never
      leaves this module).
 """
 
@@ -86,26 +88,38 @@ def _overlaps(span: tuple[int, int], spans: list[tuple[int, int]]) -> bool:
     return any(not (end <= s or start >= e) for s, e in spans)
 
 
-def scan_lines(lines: list[AddedLine], config: Config) -> list[Finding]:
+def scan_lines(
+    lines: list[AddedLine],
+    config: Config,
+    paths: list[str] | None = None,
+) -> list[Finding]:
+    """Scan added lines for secrets.
+
+    `paths` lists every file touched by the scanned diff — including
+    files that produced no added lines (empty new files, deletion-only
+    changes, pure renames). Forbidden filenames are checked against it
+    so they cannot hide behind a diff with no `+` lines. When omitted,
+    the paths present in `lines` are used.
+    """
     rules = build_rules(config)
     findings: list[Finding] = []
-    seen_files: set[str] = set()
+
+    all_paths = list(paths) if paths is not None else []
+    all_paths.extend(added.file_path for added in lines)
+    for path in dict.fromkeys(all_paths):
+        reason = forbidden_reason(path)
+        if reason is not None:
+            findings.append(Finding(
+                file_path=path,
+                line_number=1,
+                rule_id="forbidden-filename",
+                severity="critical",
+                redacted_match=_basename(path),
+                message=f"Forbidden filename staged: {reason}",
+            ))
 
     for added in lines:
         path = added.file_path
-
-        if path not in seen_files:
-            seen_files.add(path)
-            reason = forbidden_reason(path)
-            if reason is not None:
-                findings.append(Finding(
-                    file_path=path,
-                    line_number=1,
-                    rule_id="forbidden-filename",
-                    severity="critical",
-                    redacted_match=_basename(path),
-                    message=f"Forbidden filename staged: {reason}",
-                ))
 
         if is_ignored(path, config):
             continue

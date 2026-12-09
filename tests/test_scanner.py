@@ -83,6 +83,29 @@ def test_findings_sorted():
     assert [(f.file_path, f.line_number) for f in findings] == [("a.py", 3), ("b.py", 5)]
 
 
+def test_empty_forbidden_file_flagged_via_paths():
+    findings = scan_lines([], Config(), paths=[".env"])
+    assert len(findings) == 1
+    assert findings[0].rule_id == "forbidden-filename"
+    assert findings[0].severity == "critical"
+    assert findings[0].file_path == ".env"
+
+
+def test_deletion_only_forbidden_file_flagged_via_paths():
+    # A deletion-only change to a forbidden file emits no AddedLines at all.
+    findings = scan_lines([], Config(), paths=["keys/id_rsa"])
+    assert [f.rule_id for f in findings] == ["forbidden-filename"]
+
+
+def test_paths_and_lines_no_duplicate_forbidden_findings():
+    findings = scan_lines([line(".env", "FOO=bar")], Config(), paths=[".env", "app.py"])
+    assert [f.rule_id for f in findings] == ["forbidden-filename"]
+
+
+def test_paths_with_no_forbidden_names_clean():
+    assert scan_lines([], Config(), paths=["app.py", ".env.example", "package-lock.json"]) == []
+
+
 def test_custom_rule_applied():
     config = Config(custom_rules=[
         CustomRule(id="internal", pattern=r"INTERNAL_[A-Z0-9]{20,}", severity="medium", description="Internal token"),

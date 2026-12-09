@@ -26,12 +26,7 @@ GIT_TIMEOUT_SECONDS = 60
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def _run_git_diff(diff_args: list[str]) -> str:
-    cmd = [
-        "git", "diff",
-        "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv",
-        *diff_args,
-    ]
+def _run_git(cmd: list[str]) -> bytes:
     try:
         result = subprocess.run(cmd, capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
     except FileNotFoundError:
@@ -43,11 +38,47 @@ def _run_git_diff(diff_args: list[str]) -> str:
         if "not a git repository" in stderr:
             raise OperationalError("Not inside a git repository. Run this from a git working tree.")
         raise OperationalError(f"git diff failed: {stderr or 'unknown error'}")
-    if len(result.stdout) > MAX_DIFF_BYTES:
+    return result.stdout
+
+
+def _run_git_diff(diff_args: list[str]) -> str:
+    cmd = [
+        "git", "diff",
+        "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv",
+        # Force a/ and b/ path prefixes so user git config (diff.noprefix,
+        # diff.mnemonicPrefix, diff.srcPrefix) can't corrupt path parsing.
+        "--src-prefix=a/", "--dst-prefix=b/",
+        *diff_args,
+    ]
+    stdout = _run_git(cmd)
+    if len(stdout) > MAX_DIFF_BYTES:
         raise OperationalError(
             f"Diff exceeds the {MAX_DIFF_BYTES // (1024 * 1024)}MB safety cap; scan aborted."
         )
-    return result.stdout.decode("utf-8", errors="replace")
+    return stdout.decode("utf-8", errors="replace")
+
+
+def _run_git_names(diff_args: list[str]) -> list[str]:
+    """Every path touched by a diff, including files with no added lines.
+
+    `--no-renames` gives exact target-state semantics: renaming away from
+    a forbidden name is a deletion (excluded by --diff-filter=d), while
+    renaming into one is an addition (included). `-z` output means paths
+    with newlines or quotes arrive intact.
+    """
+    cmd = [
+        "git", "diff",
+        "--name-only", "-z", "--no-renames", "--diff-filter=d",
+        "--no-color", "--no-ext-diff", "--no-textconv",
+        *diff_args,
+    ]
+    stdout = _run_git(cmd)
+    if len(stdout) > MAX_DIFF_BYTES:
+        raise OperationalError(
+            f"Diff exceeds the {MAX_DIFF_BYTES // (1024 * 1024)}MB safety cap; scan aborted."
+        )
+    out = stdout.decode("utf-8", errors="replace")
+    return [p for p in out.split("\0") if p]
 
 
 def _diff_lines(diff_args: list[str]) -> list[AddedLine]:
@@ -67,11 +98,32 @@ def get_all_lines() -> list[AddedLine]:
     return _diff_lines(["--cached"])
 
 
-def get_range_lines(range_str: str) -> list[AddedLine]:
-    """Added lines in a commit range, e.g. `origin/main..HEAD` (CI mode)."""
+def _validate_range(range_str: str) -> str:
     if not range_str or range_str.startswith("-"):
         raise OperationalError(f"Invalid diff range: {range_str!r}")
-    return _diff_lines([range_str])
+    return range_str
+
+
+def get_range_lines(range_str: str) -> list[AddedLine]:
+    """Added lines in a commit range, e.g. `origin/main..HEAD` (CI mode)."""
+    return _diff_lines([_validate_range(range_str)])
+
+
+def get_staged_paths() -> list[str]:
+    """All paths in the index diff (`git diff --cached`), added lines or not."""
+    return _run_git_names(["--cached"])
+
+
+def get_all_paths() -> list[str]:
+    """All paths across staged + unstaged tracked changes vs HEAD."""
+    if _head_exists():
+        return _run_git_names(["HEAD"])
+    return _run_git_names(["--cached"])
+
+
+def get_range_paths(range_str: str) -> list[str]:
+    """All paths touched by a commit range (CI mode)."""
+    return _run_git_names([_validate_range(range_str)])
 
 
 def _head_exists() -> bool:

@@ -38,6 +38,9 @@ secret-guard scan --diff origin/main..HEAD # commit range (CI mode)
 secret-guard scan --config path/to/config.yml
 ```
 
+`--all` and `--diff` are mutually exclusive (exit `2`), and `--no-staged`
+alone has nothing to scan and also exits `2`.
+
 Exit codes:
 
 | Code | Meaning |
@@ -61,7 +64,9 @@ already exists.
 
 ## Detection
 
-Two engines run on every added line:
+Two engines run on every added line. Forbidden filenames are checked
+per file — including empty files and deletion-only changes, which
+produce no added lines at all:
 
 1. **Regex rules** (high confidence): AWS access keys, GitHub tokens
    (`ghp_…`, `github_pat_…`), Stripe, OpenAI, Anthropic, Slack tokens and

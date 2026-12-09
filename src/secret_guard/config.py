@@ -101,8 +101,24 @@ def load_config(explicit: Path | None = None) -> Config:
         return Config(ignore_patterns=[str(x) for x in data], source=path)
     if not isinstance(data, dict):
         raise OperationalError(f"Unsupported config format in {path}")
-    ignore = data.get("ignore") or []
-    custom = data.get("custom_rules") or []
+    ignore = data.get("ignore", [])
+    custom = data.get("custom_rules", [])
+    if ignore is None:
+        ignore = []
+    if custom is None:
+        custom = []
+    if not isinstance(ignore, list):
+        raise OperationalError(
+            f"'ignore' in {path} must be a list of glob patterns "
+            f'(e.g. ignore: ["*.log"]), not a {type(ignore).__name__}.'
+        )
+    if not all(isinstance(item, str) for item in ignore):
+        raise OperationalError(f"Every 'ignore' entry in {path} must be a string.")
+    if not isinstance(custom, list):
+        raise OperationalError(
+            f"'custom_rules' in {path} must be a list of rules, "
+            f"not a {type(custom).__name__}."
+        )
     rules: list[CustomRule] = []
     for entry in custom:
         if not isinstance(entry, dict) or "id" not in entry or "pattern" not in entry:
@@ -116,7 +132,7 @@ def load_config(explicit: Path | None = None) -> Config:
             description=str(entry.get("description", "")),
         ))
     return Config(
-        ignore_patterns=[str(x) for x in ignore],
+        ignore_patterns=list(ignore),
         custom_rules=rules,
         source=path,
     )

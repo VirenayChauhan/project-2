@@ -20,7 +20,14 @@ import typer
 
 from secret_guard import __version__
 from secret_guard.config import load_config
-from secret_guard.git_diff import get_all_lines, get_range_lines, get_staged_lines
+from secret_guard.git_diff import (
+    get_all_lines,
+    get_all_paths,
+    get_range_lines,
+    get_range_paths,
+    get_staged_lines,
+    get_staged_paths,
+)
 from secret_guard.models import OperationalError
 from secret_guard.reporter import render_findings
 from secret_guard.scanner import scan_lines
@@ -70,17 +77,26 @@ def scan(
 ) -> None:
     """Scan for secrets. Exit 1 if any are found, 0 if clean, 2 on error."""
     try:
+        if diff is not None and all_changes:
+            raise OperationalError("--all and --diff are mutually exclusive.")
         cfg = load_config(config)
         if diff is not None:
             lines = get_range_lines(diff)
+            paths = get_range_paths(diff)
             mode_label = f"diff {diff}"
         elif all_changes:
             lines = get_all_lines()
+            paths = get_all_paths()
             mode_label = "all tracked changes"
         else:
+            if not staged:
+                raise OperationalError(
+                    "Nothing to scan: --no-staged requires --all or --diff."
+                )
             lines = get_staged_lines()
+            paths = get_staged_paths()
             mode_label = "staged changes"
-        findings = scan_lines(lines, cfg)
+        findings = scan_lines(lines, cfg, paths=paths)
     except OperationalError as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
@@ -135,10 +151,13 @@ def install() -> None:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
 
+    # Forward slashes are safe under Git for Windows' sh (MSYS), where
+    # backslash paths inside shlex.quote can be mangled.
+    python_path = sys.executable.replace("\\", "/")
     hook_content = (
         "#!/bin/sh\n"
         "# Installed by secret-guard — do not edit.\n"
-        f"exec {shlex.quote(sys.executable)} -m secret_guard scan\n"
+        f"exec {shlex.quote(python_path)} -m secret_guard scan\n"
     )
     hook_path = hooks_dir / "pre-commit"
 

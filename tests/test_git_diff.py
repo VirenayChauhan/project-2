@@ -1,4 +1,14 @@
-from secret_guard.git_diff import parse_diff
+import subprocess
+
+import pytest
+
+from secret_guard.git_diff import (
+    get_range_paths,
+    get_staged_lines,
+    get_staged_paths,
+    parse_diff,
+)
+from secret_guard.models import OperationalError
 
 NEW_FILE_DIFF = """\
 diff --git a/new.txt b/new.txt
@@ -161,3 +171,71 @@ def test_multi_file_diff():
 
 def test_empty_diff():
     assert parse_diff("") == []
+
+
+def git(cwd, *args):
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def stage(cwd, name, content):
+    (cwd / name).parent.mkdir(parents=True, exist_ok=True)
+    (cwd / name).write_text(content, encoding="utf-8")
+    git(cwd, "add", name)
+
+
+@pytest.mark.parametrize("config_key,config_value", [
+    ("diff.noprefix", "true"),
+    ("diff.mnemonicPrefix", "true"),
+    ("diff.dstPrefix", "weird/"),
+])
+def test_forced_prefixes_beat_user_config(git_repo, monkeypatch, config_key, config_value):
+    # Without --src-prefix=a/ --dst-prefix=b/, a top-level b/ directory
+    # gets its "b/" stripped (noprefix) or misparsed (mnemonic prefixes).
+    git(git_repo, "config", config_key, config_value)
+    stage(git_repo, "b/app.py", "x = 1\n")
+    monkeypatch.chdir(git_repo)
+    lines = get_staged_lines()
+    assert [l.file_path for l in lines] == ["b/app.py"]
+    assert get_staged_paths() == ["b/app.py"]
+
+
+def test_staged_paths_include_empty_files(git_repo, monkeypatch):
+    (git_repo / ".env").touch()
+    git(git_repo, "add", ".env")
+    monkeypatch.chdir(git_repo)
+    assert get_staged_lines() == []
+    assert get_staged_paths() == [".env"]
+
+
+def test_staged_paths_include_deletion_only_changes(git_repo, monkeypatch):
+    stage(git_repo, ".env", "SECRET=1\n")
+    git(git_repo, "commit", "-q", "-m", "init")
+    (git_repo / ".env").write_text("", encoding="utf-8")
+    git(git_repo, "add", ".env")
+    monkeypatch.chdir(git_repo)
+    assert get_staged_lines() == []
+    assert get_staged_paths() == [".env"]
+
+
+def test_renamed_away_forbidden_file_not_in_paths(git_repo, monkeypatch):
+    stage(git_repo, ".env", "SECRET=1\n")
+    stage(git_repo, "app.py", "x = 1\n")
+    git(git_repo, "commit", "-q", "-m", "init")
+    git(git_repo, "mv", ".env", "config.txt")
+    monkeypatch.chdir(git_repo)
+    assert get_staged_paths() == ["config.txt"]
+
+
+def test_renamed_to_forbidden_file_in_paths(git_repo, monkeypatch):
+    stage(git_repo, "config.txt", "SECRET=1\n")
+    git(git_repo, "commit", "-q", "-m", "init")
+    git(git_repo, "mv", "config.txt", ".env")
+    monkeypatch.chdir(git_repo)
+    assert get_staged_paths() == [".env"]
+
+
+def test_invalid_range_rejected():
+    with pytest.raises(OperationalError):
+        get_range_paths("--cached")
+    with pytest.raises(OperationalError):
+        get_range_paths("")
