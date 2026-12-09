@@ -1,0 +1,8 @@
+- id: secret-guard
+  name: secret-guard
+  description: Pre-commit secret & vulnerability scanner
+  entry: secret-guard scan
+  language: python
+  pass_filenames: false
+  always_run: true
+  types: [file]
