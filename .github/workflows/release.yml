@@ -44,6 +44,7 @@ jobs:
     environment: pypi
     permissions:
       id-token: write  # required for PyPI Trusted Publishing (OIDC)
+      contents: read   # required for actions/checkout (job-level permissions replace defaults)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
