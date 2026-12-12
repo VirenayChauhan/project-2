@@ -52,12 +52,13 @@ def shannon_entropy(s: str) -> float:
     return -sum((count / n) * math.log2(count / n) for count in Counter(s).values())
 
 
-def _normalize(s: str) -> str:
+def normalize(s: str) -> str:
+    """Normalize for keyword matching: lowercase, `_`/`-` stripped."""
     return re.sub(r"[_-]", "", s.lower())
 
 
 def has_suspicious_context(line: str) -> bool:
-    normalized = _normalize(line)
+    normalized = normalize(line)
     return any(keyword in normalized for keyword in _CONTEXT_KEYWORDS)
 
 

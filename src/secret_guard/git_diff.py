@@ -172,6 +172,7 @@ def parse_diff(diff_text: str) -> list[AddedLine]:
     current_file: str | None = None
     new_line_no = 0
     in_hunk = False
+    header_seen = False
 
     for raw_line in diff_text.split("\n"):
         line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
@@ -191,13 +192,17 @@ def parse_diff(diff_text: str) -> list[AddedLine]:
         if line.startswith("diff --git "):
             current_file = None
             in_hunk = False
+            header_seen = True
             continue
 
-        if not in_hunk and line.startswith("+++ "):
+        # `+++` and `@@` are only meaningful inside a real diff block;
+        # without a `diff --git` header (e.g. commit-message text in a
+        # history stream) they must not set parser state.
+        if not in_hunk and header_seen and line.startswith("+++ "):
             current_file = _parse_new_path(line[4:])
             continue
 
-        hunk = _HUNK_RE.match(line)
+        hunk = _HUNK_RE.match(line) if header_seen else None
         if hunk:
             new_line_no = int(hunk.group(1))
             in_hunk = True

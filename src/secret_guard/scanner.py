@@ -16,7 +16,7 @@ from __future__ import annotations
 import fnmatch
 
 from secret_guard.config import Config
-from secret_guard.entropy import scan_line as scan_entropy_line
+from secret_guard.entropy import normalize, scan_line as scan_entropy_line
 from secret_guard.models import AddedLine, Finding
 from secret_guard.redaction import redact_match, redact_spans
 from secret_guard.rules import EXAMPLE_ALLOWLIST, build_rules
@@ -38,9 +38,19 @@ BINARY_EXTENSIONS = frozenset({
     ".woff2", ".db", ".sqlite", ".sqlite3", ".bin", ".dat",
 })
 
-FORBIDDEN_BASENAMES = frozenset({"id_rsa", "id_ed25519", "id_dsa", "id_ecdsa"})
-FORBIDDEN_EXTENSIONS = (".pem", ".p12", ".pfx", ".key")
-ENV_TEMPLATE_NAMES = frozenset({".env.example", ".env.sample"})
+FORBIDDEN_BASENAMES = frozenset({"id_rsa", "id_ed25519", "id_dsa", "id_ecdsa", "kubeconfig"})
+FORBIDDEN_EXTENSIONS = (".pem", ".p12", ".pfx", ".key", ".jks", ".keystore")
+# Dotfile names whose `.<suffix>` variants may be templates, not secrets
+# (e.g. `.env.example`, `.npmrc.template`).
+TEMPLATE_DOTFILES = (".env", ".npmrc", ".pypirc", ".netrc")
+TEMPLATE_SUFFIXES = frozenset({"example", "sample", "template"})
+
+_DOTFILE_REASONS = {
+    ".env": "environment file",
+    ".npmrc": "npm credential file",
+    ".pypirc": "PyPI credential file",
+    ".netrc": "netrc credential file",
+}
 
 
 def _basename(path: str) -> str:
@@ -52,9 +62,16 @@ def forbidden_reason(path: str) -> str | None:
     base = _basename(path)
     lower = base.lower()
     if lower in FORBIDDEN_BASENAMES:
-        return f"private key file '{base}'"
-    if lower == ".env" or (lower.startswith(".env.") and lower not in ENV_TEMPLATE_NAMES):
-        return f"environment file '{base}'"
+        kind = "kubeconfig file" if lower == "kubeconfig" else "private key file"
+        return f"{kind} '{base}'"
+    for name in TEMPLATE_DOTFILES:
+        if lower == name:
+            return f"{_DOTFILE_REASONS[name]} '{base}'"
+        if lower.startswith(name + "."):
+            suffix = lower[len(name) + 1:]
+            if "." not in suffix and suffix in TEMPLATE_SUFFIXES:
+                return None  # template, e.g. .env.example / .netrc.template
+            return f"{_DOTFILE_REASONS[name]} '{base}'"
     if lower.endswith(FORBIDDEN_EXTENSIONS):
         return f"key/certificate file '{base}'"
     return None
@@ -92,6 +109,7 @@ def scan_lines(
     lines: list[AddedLine],
     config: Config,
     paths: list[str] | None = None,
+    commit: str | None = None,
 ) -> list[Finding]:
     """Scan added lines for secrets.
 
@@ -99,7 +117,8 @@ def scan_lines(
     files that produced no added lines (empty new files, deletion-only
     changes, pure renames). Forbidden filenames are checked against it
     so they cannot hide behind a diff with no `+` lines. When omitted,
-    the paths present in `lines` are used.
+    the paths present in `lines` are used. `commit` is stamped onto
+    every finding (used by scan-history).
     """
     rules = build_rules(config)
     findings: list[Finding] = []
@@ -116,6 +135,7 @@ def scan_lines(
                 severity="critical",
                 redacted_match=_basename(path),
                 message=f"Forbidden filename staged: {reason}",
+                commit=commit,
             ))
 
     for added in lines:
@@ -130,8 +150,14 @@ def scan_lines(
 
         spans: list[tuple[int, int]] = []
         line_findings: list[Finding] = []
+        normalized_content: str | None = None
 
         for rule in rules:
+            if rule.context_keywords is not None:
+                if normalized_content is None:
+                    normalized_content = normalize(content)
+                if not any(normalize(kw) in normalized_content for kw in rule.context_keywords):
+                    continue
             for match in rule.pattern.finditer(content):
                 matched = match.group(0)
                 if matched in EXAMPLE_ALLOWLIST:
@@ -140,15 +166,20 @@ def scan_lines(
                 if _overlaps(span, spans):
                     continue
                 spans.append(span)
+                secret_span: tuple[int, int] | None = None
+                if rule.redact_group is not None:
+                    gs, ge = match.span(rule.redact_group)
+                    secret_span = (gs - span[0], ge - span[0])
                 line_findings.append(Finding(
                     file_path=path,
                     line_number=added.line_number,
                     rule_id=rule.id,
                     severity=rule.severity,
-                    redacted_match=redact_match(matched),
+                    redacted_match=redact_match(matched, secret_span=secret_span),
                     message=rule.description,
                     start_col=span[0] + 1,
                     end_col=span[1],
+                    commit=commit,
                 ))
 
         for hit in scan_entropy_line(content, exclude_spans=spans):
@@ -162,6 +193,7 @@ def scan_lines(
                 message=f"High-entropy token (H={hit.entropy:.2f}) in suspicious context",
                 start_col=hit.start + 1,
                 end_col=hit.end,
+                commit=commit,
             ))
 
         if line_findings:

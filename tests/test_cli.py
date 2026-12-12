@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -154,3 +155,152 @@ def test_version():
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
     assert "secret-guard" in result.output
+
+
+ENTROPY_TOKEN = "aB3dEf7hJkLmNpQrStUvWxYz0123456789+/AB"  # nosecret
+
+
+def test_scan_format_json(git_repo, monkeypatch):
+    stage(git_repo, "app.py", f'key = "{AWS_KEY}"\n')
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan", "--format", "json"])
+    assert result.exit_code == 1
+    doc = json.loads(result.output)  # stdout must be pure JSON (no ANSI, no prose)
+    assert "\x1b" not in result.output
+    assert AWS_KEY not in result.output
+    assert doc["summary"]["total"] == 1
+    assert doc["summary"]["blocking"] == 1
+    f = doc["findings"][0]
+    assert f["rule_id"] == "aws-access-key-id"
+    assert f["severity"] == "high"
+    assert f["file"] == "app.py"
+    assert f["line"] == 1
+    assert f["redacted_match"] == "AKIA************CDEF"
+
+
+def test_scan_format_json_clean(git_repo, monkeypatch):
+    stage(git_repo, "app.py", "print('hello')\n")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan", "--format", "json"])
+    assert result.exit_code == 0
+    doc = json.loads(result.output)
+    assert doc["summary"]["total"] == 0
+    assert doc["findings"] == []
+
+
+def test_scan_format_sarif(git_repo, monkeypatch):
+    stage(git_repo, "app.py", f'key = "{AWS_KEY}"\n')
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan", "--format", "sarif"])
+    assert result.exit_code == 1
+    assert "\x1b" not in result.output
+    assert AWS_KEY not in result.output
+    doc = json.loads(result.output)
+    assert doc["version"] == "2.1.0"
+    assert doc["$schema"] == "https://json.schemastore.org/sarif-2.1.0.json"
+    run = doc["runs"][0]
+    assert run["tool"]["driver"]["name"] == "secret-guard"
+    rules = {r["id"]: r for r in run["tool"]["driver"]["rules"]}
+    assert "aws-access-key-id" in rules
+    assert rules["aws-access-key-id"]["properties"]["security-severity"] == "8.0"
+    res = run["results"][0]
+    assert res["ruleId"] == "aws-access-key-id"
+    assert res["level"] == "error"  # high -> error
+    loc = res["locations"][0]["physicalLocation"]
+    assert loc["artifactLocation"]["uri"] == "app.py"
+    assert loc["region"]["startLine"] == 1
+    assert loc["region"]["snippet"]["text"].startswith("key = ")
+
+
+def test_scan_format_invalid(git_repo, monkeypatch):
+    monkeypatch.chdir(git_repo)
+    assert runner.invoke(app, ["scan", "--format", "xml"]).exit_code == 2
+    assert runner.invoke(app, ["scan", "--fail-on", "urgent"]).exit_code == 2
+
+
+def test_fail_on_threshold(git_repo, monkeypatch):
+    stage(git_repo, "app.py", f'api_key = "{ENTROPY_TOKEN}"\n')  # entropy = medium
+    monkeypatch.chdir(git_repo)
+    assert runner.invoke(app, ["scan"]).exit_code == 1  # default --fail-on low
+    assert runner.invoke(app, ["scan", "--fail-on", "high"]).exit_code == 0
+    result = runner.invoke(app, ["scan", "--fail-on", "high", "--format", "json"])
+    assert result.exit_code == 0
+    doc = json.loads(result.output)
+    assert doc["summary"]["total"] == 1  # still reported
+    assert doc["summary"]["blocking"] == 0
+
+
+def test_fail_on_still_blocks_at_threshold(git_repo, monkeypatch):
+    stage(git_repo, "app.py", f'key = "{AWS_KEY}"\n')  # high
+    monkeypatch.chdir(git_repo)
+    assert runner.invoke(app, ["scan", "--fail-on", "high"]).exit_code == 1
+    assert runner.invoke(app, ["scan", "--fail-on", "critical"]).exit_code == 0
+
+
+def _setup_history_leak(git_repo):
+    stage(git_repo, "app.py", f'key = "{AWS_KEY}"\n')
+    git(git_repo, "commit", "-q", "-m", "leak")
+    stage(git_repo, "app.py", "print('clean')\n")
+    git(git_repo, "commit", "-q", "-m", "clean")
+
+
+def test_scan_history_finds_old_secret(git_repo, monkeypatch):
+    _setup_history_leak(git_repo)
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan-history"])
+    assert result.exit_code == 1
+    assert "AKIA************CDEF" in result.output  # redacted match column
+    assert AWS_KEY not in _combined_output(result)
+    assert "git filter-repo" in result.output  # remediation block (table -> stdout)
+
+
+def test_scan_history_limit(git_repo, monkeypatch):
+    _setup_history_leak(git_repo)
+    monkeypatch.chdir(git_repo)
+    # Only the newest (clean) commit is scanned.
+    result = runner.invoke(app, ["scan-history", "--limit", "1"])
+    assert result.exit_code == 0
+
+
+def test_scan_history_json(git_repo, monkeypatch):
+    _setup_history_leak(git_repo)
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan-history", "--format", "json"])
+    assert result.exit_code == 1
+    doc = json.loads(result.output)
+    assert doc["summary"]["commits_scanned"] == 2
+    assert doc["findings"][0]["commit"]
+    assert any("git filter-repo" in cmd for cmd in doc["remediation"])
+
+
+def test_scan_history_empty_repo(git_repo, monkeypatch):
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan-history"])
+    assert result.exit_code == 0  # empty history is clean, not an error
+
+
+def test_scan_history_empty_forbidden_file(git_repo, monkeypatch):
+    (git_repo / ".env").touch()
+    git(git_repo, "add", ".env")
+    git(git_repo, "commit", "-q", "-m", "add empty .env")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan-history"])
+    assert result.exit_code == 1
+    assert "forbidden" in result.output.lower()
+
+
+def test_scan_history_merge_scanned_once(git_repo, monkeypatch):
+    stage(git_repo, "app.py", "print('base')\n")
+    git(git_repo, "commit", "-q", "-m", "base")
+    git(git_repo, "checkout", "-q", "-b", "feature")
+    stage(git_repo, "app.py", f'key = "{AWS_KEY}"\n')
+    git(git_repo, "commit", "-q", "-m", "add secret")
+    git(git_repo, "checkout", "-q", "-")
+    git(git_repo, "merge", "-q", "--no-ff", "-m", "Merge PR", "feature")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan-history", "--format", "json"])
+    assert result.exit_code == 1
+    doc = json.loads(result.output)
+    aws = [f for f in doc["findings"] if f["rule_id"] == "aws-access-key-id"]
+    assert len(aws) == 1  # exactly once, attributed to the merge commit
+    assert aws[0]["commit"]

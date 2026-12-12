@@ -1,5 +1,7 @@
 # NOTE: fake secrets are built by string concatenation so static secret
 # scanners (e.g. GitHub push protection) do not flag this file.
+import pytest
+
 from secret_guard.config import Config, CustomRule
 from secret_guard.models import AddedLine
 from secret_guard.scanner import scan_lines
@@ -112,3 +114,56 @@ def test_custom_rule_applied():
     ])
     findings = scan_lines([line("app.py", 'x = "INTERNAL_' + "A" * 20 + '"')], config)  # nosecret
     assert [f.rule_id for f in findings] == ["internal"]
+
+
+TWILIO_SID = "SK" + "A1b2C3d4" * 4  # nosecret
+AZURE_CONN = (
+    "DefaultEndpointsProtocol=https;AccountName=myacct;AccountKey="
+    + "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY="
+    + ";EndpointSuffix=core.windows.net"
+)  # nosecret
+
+
+def test_twilio_requires_context():
+    # Shape-only: without a Twilio keyword on the line, SK<32 hex> must
+    # not fire (and the all-hex token is not entropy either).
+    assert scan_lines([line("app.py", f'x = "{TWILIO_SID}"')], Config()) == []
+
+
+def test_twilio_with_context():
+    findings = scan_lines([line("app.py", f'TWILIO_API_KEY = "{TWILIO_SID}"')], Config())
+    assert [f.rule_id for f in findings] == ["twilio-api-key"]
+
+
+def test_azure_no_entropy_double_trigger():
+    findings = scan_lines([line("app.py", f'conn = "{AZURE_CONN}"')], Config())
+    assert [f.rule_id for f in findings] == ["azure-storage-connection-string"]
+    f = findings[0]
+    assert "AccountName=myacct" in f.redacted_match
+    assert "AccountKey=****" in f.redacted_match
+    assert "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY=" not in f.redacted_match  # nosecret
+
+
+def test_gcp_service_account_marker():
+    findings = scan_lines([line("sa.json", '  "type": "service_account",')], Config())  # nosecret
+    assert [f.rule_id for f in findings] == ["gcp-service-account"]
+    assert findings[0].severity == "medium"
+
+
+@pytest.mark.parametrize("path", [
+    ".npmrc", ".pypirc", ".netrc", "kubeconfig", "app.jks", "app.keystore",
+    ".npmrc.local", ".netrc.production",
+])
+def test_new_forbidden_filenames(path):
+    findings = scan_lines([line(path, "x = 1")], Config())
+    assert [f.rule_id for f in findings] == ["forbidden-filename"]
+    assert findings[0].severity == "critical"
+
+
+@pytest.mark.parametrize("path", [
+    ".npmrc.example", ".npmrc.sample", ".npmrc.template",
+    ".pypirc.example", ".netrc.template", ".env.template",
+    "app.py", "kubeconfig.yaml",
+])
+def test_template_and_normal_files_allowed(path):
+    assert scan_lines([line(path, "x = 1")], Config()) == []
