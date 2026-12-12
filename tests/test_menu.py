@@ -64,7 +64,7 @@ def test_resolve_args_defaults():
     assert menu.resolve_args("5", menu.default_toggles()) == ["scan-history"]
     assert menu.resolve_args("6", menu.default_toggles()) == ["baseline"]
     assert menu.resolve_args("0", menu.default_toggles()) is None
-    assert menu.resolve_args("9", menu.default_toggles()) is None
+    assert menu.resolve_args("w", menu.default_toggles()) is None
 
 
 def test_resolve_args_toggles():
@@ -145,7 +145,7 @@ def test_toggle_render_shows_state_change(monkeypatch):
 # ---- invalid input ----
 
 def test_invalid_choice_handling(monkeypatch):
-    monkeypatch.setattr(menu, "getchar", key_reader(["z", "9", "\x1b[A", "0"]))
+    monkeypatch.setattr(menu, "getchar", key_reader(["z", "w", "\x1b[A", "0"]))
     monkeypatch.setattr(
         menu, "run_command", lambda args: (_ for _ in ()).throw(AssertionError("must not run")),
     )
@@ -329,3 +329,12 @@ def test_menu_render_shows_global_hook_states(monkeypatch):
             assert "secret-guard install --global" in out
         else:
             assert "secret-guard install --global" not in out
+
+
+def test_menu_action9_dispatches_connect(monkeypatch):
+    calls = []
+    monkeypatch.setattr(menu, "read_global_hook_state", lambda: "missing")
+    monkeypatch.setattr(menu, "getchar", key_reader(["9"]))
+    monkeypatch.setattr(menu, "run_command", lambda args: calls.append(args) or 0)
+    assert menu.run_menu(fake_console()) == 0
+    assert calls == [["connect"]]

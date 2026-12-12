@@ -70,6 +70,7 @@ ACTIONS: dict[str, tuple[str, list[str] | None, str]] = {
     "6": ("Create / Refresh Baseline", ["baseline"], "secret-guard baseline"),
     "7": ("Install Pre-Commit Hook", ["install"], "secret-guard install"),
     "8": ("Initialize .secretguard.yml", ["init"], "secret-guard init"),
+    "9": ("Connect GitHub Repo (Picker)", ["connect"], "secret-guard connect"),
     "0": ("Exit", None, ""),
 }
 
