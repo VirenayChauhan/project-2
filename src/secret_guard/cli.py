@@ -6,8 +6,12 @@ Commands:
                 2 on operational errors.
   scan-history  Scan commit history and print purge/remediation commands.
   baseline      Snapshot current findings into .secretguard-baseline.json.
+  menu          Interactive command matrix (requires a terminal).
   install       Install the git pre-commit hook.
   init          Create a default .secretguard.yml in the repo root.
+
+Bare `secret-guard` with no arguments opens `menu` on a terminal and
+prints `--help` in non-interactive/CI shells.
 """
 
 from __future__ import annotations
@@ -90,10 +94,23 @@ custom_rules: []
 """
 
 
+def _stdout_isatty() -> bool:
+    return sys.stdout.isatty()
+
+
 @app.callback()
-def _main(version: bool = typer.Option(False, "--version", is_eager=True, help="Show version and exit.")) -> None:
+def _main(
+    ctx: typer.Context,
+    version: bool = typer.Option(False, "--version", is_eager=True, help="Show version and exit."),
+) -> None:
     if version:
         typer.echo(f"secret-guard {__version__}")
+        raise typer.Exit()
+    if ctx.invoked_subcommand is None:
+        if _stdout_isatty():
+            from secret_guard.menu import run_menu
+            raise typer.Exit(run_menu())
+        typer.echo(ctx.get_help())
         raise typer.Exit()
 
 
@@ -314,6 +331,19 @@ def baseline(
         raise typer.Exit(2) from None
     typer.echo(f"Baseline written: {output} ({count} finding(s) recorded).")
     raise typer.Exit(0)
+
+
+@app.command()
+def menu() -> None:
+    """Interactive command matrix — run scans, baselines, and setup tasks
+    without memorizing CLI flags (requires a terminal).
+
+    Toggle modifiers with C/T/V/B, pick an action, and the menu runs the
+    resolved `secret-guard ...` command and exits with its code (0/1/2).
+    """
+    from secret_guard.menu import run_menu
+
+    raise typer.Exit(run_menu())
 
 
 def _git(*args: str) -> str:
