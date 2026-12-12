@@ -22,6 +22,14 @@ _SEVERITY_STYLES = {
     "low": "green",
 }
 
+# Live-verification status colors (Status column, only with --verify).
+_STATUS_STYLES = {
+    "active": "bold red",
+    "revoked": "green",
+    "unknown": "yellow",
+    "unverifiable": "dim",
+}
+
 # SARIF: critical/high are errors, medium a warning, low a note.
 _SARIF_LEVELS = {"critical": "error", "high": "error", "medium": "warning", "low": "note"}
 # GitHub code scanning `security-severity` scores (0.0-10.0).
@@ -37,6 +45,7 @@ def render_findings(
     mode_label: str = "staged changes",
     fail_on: str = "low",
     show_commit: bool = False,
+    show_status: bool = False,
 ) -> None:
     from rich.console import Console
     from rich.table import Table
@@ -57,12 +66,14 @@ def render_findings(
     table.add_column("Line", justify="right", min_width=4, max_width=6)
     table.add_column("Rule", min_width=12, max_width=24)
     table.add_column("Severity", min_width=8, max_width=9)
+    if show_status:
+        table.add_column("Status", min_width=7, max_width=12)
     table.add_column(
-        "Redacted Match", no_wrap=True, min_width=10, max_width=24 if show_commit else 36,
+        "Redacted Match", no_wrap=True, min_width=10, max_width=24 if show_commit else (28 if show_status else 36),
     )
     if not show_commit:
-        # History mode drops Snippet to keep 6 columns at narrow widths.
-        table.add_column("Snippet", style="dim", max_width=30)
+        # History mode drops Snippet to keep columns readable at 80 cols.
+        table.add_column("Snippet", style="dim", max_width=20 if show_status else 30)
 
     for finding in findings:
         severity = finding.severity
@@ -76,8 +87,10 @@ def render_findings(
             str(finding.line_number),
             Text(finding.rule_id),
             Text(severity, style=_SEVERITY_STYLES.get(finding.severity, "")),
-            Text(finding.redacted_match),
         ])
+        if show_status:
+            row.append(Text(finding.verification or "", style=_STATUS_STYLES.get(finding.verification or "", "")))
+        row.append(Text(finding.redacted_match))
         if not show_commit:
             row.append(Text(finding.redacted_snippet))
         table.add_row(*row)
@@ -104,7 +117,7 @@ def summary_counts(findings: list[Finding], fail_on: str = "low") -> dict:
 
 
 def _finding_dict(f: Finding) -> dict:
-    return {
+    doc = {
         "file": f.file_path,
         "line": f.line_number,
         "start_column": f.start_col,
@@ -115,6 +128,9 @@ def _finding_dict(f: Finding) -> dict:
         "message": f.message,
         "commit": f.commit,
     }
+    if f.verification is not None:
+        doc["verification"] = f.verification
+    return doc
 
 
 def render_json(
@@ -123,10 +139,13 @@ def render_json(
     fail_on: str = "low",
     commits_scanned: int | None = None,
     remediation: list[str] | None = None,
+    baseline_suppressed: int | None = None,
 ) -> str:
     summary = summary_counts(findings, fail_on)
     if commits_scanned is not None:
         summary["commits_scanned"] = commits_scanned
+    if baseline_suppressed is not None:
+        summary["baseline_suppressed"] = baseline_suppressed
     doc: dict = {"summary": summary, "findings": [_finding_dict(f) for f in findings]}
     if remediation:
         doc["remediation"] = remediation
@@ -173,6 +192,8 @@ def render_sarif(findings: list[Finding], *, fail_on: str = "low") -> str:
         props = {}
         if f.commit:
             props["commit"] = f.commit
+        if f.verification is not None:
+            props["verification"] = f.verification
         if not is_blocking(f, fail_on):
             props["belowFailOnThreshold"] = True
         if props:

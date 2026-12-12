@@ -381,3 +381,33 @@ def parse_diff(diff_text: str) -> list[AddedLine]:
 
         # Deletions, "\ No newline" markers, and remaining headers: skip.
     return added
+
+
+def new_side_text_getter(kind: str, rev: str | None = None):
+    """Build a `text_getter(path) -> str | None` over the scanned revision's
+    NEW-side content, so comment spans and verification spans line up with
+    the finding line numbers:
+
+      kind="index"    -- staged mode: the index blob `:{path}`
+      kind="worktree" -- `--all` mode: current file content
+      kind="rev"      -- `--diff` mode: `rev:path` (the range's head)
+
+    Missing files map to None. Text is decoded BOM-aware, like the scanner.
+    """
+    cache: dict[str, str | None] = {}
+
+    def get(path: str) -> str | None:
+        if path not in cache:
+            if kind == "worktree":
+                raw = _worktree_bytes(path)
+            elif kind == "index":
+                raw = _blob(f":{path}")
+            else:
+                raw = _blob(f"{rev}:{path}") if rev else None
+            if raw is None:
+                cache[path] = None
+            else:
+                cache[path] = _decode_bom(raw) or raw.decode("utf-8", errors="replace")
+        return cache[path]
+
+    return get

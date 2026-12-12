@@ -40,6 +40,12 @@ class Finding:
     start_col: int | None = None
     end_col: int | None = None
     commit: str | None = None  # set by scan-history; None for working-tree scans
+    # SHA-256 of the raw matched secret (empty for filename findings).
+    # Internal: used for baseline keys; never rendered or logged.
+    match_hash: str = ""
+    # Live verification result: "active" | "revoked" | "unknown" |
+    # "unverifiable" (set only with --verify).
+    verification: str | None = None
 
 
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}

@@ -40,11 +40,17 @@ secret-guard scan --all                    # every tracked file (full content)
 secret-guard scan --diff origin/main..HEAD # commit range (CI mode)
 secret-guard scan --format sarif           # SARIF v2.1.0 on stdout
 secret-guard scan --fail-on high           # only high/critical findings block
+secret-guard scan --ignore-comments        # skip secrets inside comments
+secret-guard scan --ignore-tests           # skip test files (content only)
+secret-guard scan --verify                 # live, read-only token verification
+secret-guard scan --no-baseline            # ignore .secretguard-baseline.json
 secret-guard scan --config path/to/config.yml
 ```
 
 `--all` and `--diff` are mutually exclusive (exit `2`), and `--no-staged`
-alone has nothing to scan and also exits `2`.
+alone has nothing to scan and also exits `2`. `--all` scans large
+repositories with a parallel process pool (automatic, deterministic
+output).
 
 **Output formats** (`--format table|json|sarif`, default `table`):
 
@@ -94,6 +100,27 @@ SHAs and the exact `git filter-repo --invert-paths --path …` command to
 purge them. Rewriting history does not un-leak a secret: **rotate every
 exposed credential** after purging. In `--format sarif` the block goes to
 stderr; in `json` it is a structured `remediation` array.
+
+### `secret-guard baseline`
+
+Snapshots every current finding into `.secretguard-baseline.json` so an
+existing codebase can adopt the scanner without silencing legacy code
+with `# nosecret` everywhere:
+
+```bash
+secret-guard baseline        # acknowledge everything found in --all today
+secret-guard scan            # baselined findings suppressed; NEW leaks block
+secret-guard baseline        # re-run to refresh (stale entries are pruned)
+```
+
+Entries are keyed by `(file, rule, secret-hash)` — **never raw secrets
+and never line numbers**, so code churn does not break the baseline, and
+the file merges cleanly across branches. `scan` never writes the
+baseline (a hook must not be able to amnesty a staged secret) — only
+this command does. Baseline suppression applies to `scan`, `scan --all`,
+`scan --diff`, and `scan-history`; pass `--no-baseline` anywhere to
+report everything. Suppressed counts appear in the JSON summary as
+`baseline_suppressed` and under the table as a one-line note.
 
 ### `secret-guard install`
 
@@ -148,6 +175,28 @@ example access key) are allowlisted automatically.
 
 ## Configuration
 
+### False-positive filtering (v0.3.0)
+
+Comments and unit-test mocks are the most common false-positive sources.
+Two opt-in flags (combinable) suppress them precisely:
+
+- `--ignore-comments` — drops findings whose match **starts inside a
+  comment**. Detection is string-aware (`"https://example.com"` is not a
+  `//` comment; `'# not a comment'` is not one either) and span-aware (a
+  real secret before a trailing comment is still reported). Python is
+  tokenized with the standard library; JS/TS/Go/Java/C/Rust use a
+  `//` + `/* */` lexer; YAML/shell use `#`. Docstrings are not comments.
+- `--ignore-tests` — drops **content** findings in test locations
+  (`tests/**`, `test/**`, `__tests__/**`, `spec/**`, `test_*.py`,
+  `*_test.py`, `*_test.go`, `*_test.rb`, `*.test.*`, `*.spec.*`).
+  Forbidden filenames keep firing everywhere — use the baseline for
+  legacy fixtures. Extra locations go in `.secretguard.yml`:
+
+```yaml
+ignore_tests:
+  - "fixtures/**"
+```
+
 `.secretguard.yml` at the repo root (a legacy plain-text `.secretignore`
 with one glob per line is also accepted):
 
@@ -167,13 +216,39 @@ Built-in skips: lockfiles (`package-lock.json`, `yarn.lock`, …) and binary
 files (images, archives, fonts, …). Forbidden filenames always win over
 `ignore:`.
 
+### Live verification (`--verify`)
+
+An optional, strictly read-only check that answers "is this credential
+**live right now**?" — turning a static scanner into a prevention suite
+that tells real leaks from dead keys:
+
+```bash
+secret-guard scan --verify     # findings annotated active/revoked/unknown
+```
+
+- **Off by default** and never used by the pre-commit hook (offline and
+  < 150 ms stays the default path). Requests use a 3 s timeout and at
+  most 20 checks per run.
+- Read-only API checks per provider (GitHub, GitLab, Slack, Stripe,
+  SendGrid). Findings without a safe check (AWS key IDs need a secret
+  key to sign with, JWTs, private keys, database URIs, …) are marked
+  `unverifiable`.
+- Result states: `active` (credential authenticates now — treat as an
+  incident), `revoked` (provider rejects it), `unknown` (network/timeout/
+  rate limit — no verdict).
+- **Annotations never change exit codes**: a revoked key is still a
+  finding and still blocks the commit — rotate it and remove it from the
+  code either way.
+- **Privacy**: tokens are sent only to the provider's own fixed HTTPS
+  endpoints (e.g. `api.github.com/user`) — never to any third party.
+
 ## CI usage
 
 ```yaml
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0            # full history for scan-history
-- run: pip install secret-guard
+- run: pip install py-secret-guard
 - run: secret-guard scan --diff origin/${{ github.base_ref }}..HEAD
 - run: secret-guard scan-history --fail-on high
 
@@ -190,7 +265,7 @@ files (images, archives, fonts, …). Forbidden filenames always win over
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.2.2
+    rev: v0.3.0
     hooks:
       - id: secret-guard
 ```
@@ -216,7 +291,11 @@ The GitHub environment `pypi` is referenced by the workflow.
 Shipped in v2: `--format table|json|sarif`, `--fail-on`, `scan-history`
 with `git filter-repo` remediation, expanded detector pack.
 
+Shipped in v3: baseline allowlisting (`.secretguard-baseline.json`),
+comment/test-mock filtering (`--ignore-comments`, `--ignore-tests`),
+live read-only verification (`--verify`), parallel `--all` scanning.
+
 Future ideas:
 
-- AST-aware scanning (tree-sitter) to ignore comments/test mocks
-- `--verify` for read-only live key validation
+- Per-rule verification adapters for more providers
+- Baseline expiry / staleness warnings

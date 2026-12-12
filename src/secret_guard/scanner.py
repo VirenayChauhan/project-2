@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import fnmatch
 
+from secret_guard.baseline import match_hash
 from secret_guard.config import Config
 from secret_guard.entropy import normalize, scan_line as scan_entropy_line
 from secret_guard.models import AddedLine, Finding
@@ -180,6 +181,7 @@ def scan_lines(
                     start_col=span[0] + 1,
                     end_col=span[1],
                     commit=commit,
+                    match_hash=match_hash(matched),
                 ))
 
         for hit in scan_entropy_line(content, exclude_spans=spans):
@@ -194,6 +196,7 @@ def scan_lines(
                 start_col=hit.start + 1,
                 end_col=hit.end,
                 commit=commit,
+                match_hash=match_hash(hit.token),
             ))
 
         if line_findings:
