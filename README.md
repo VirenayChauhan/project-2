@@ -221,7 +221,9 @@ skip), and `.github/workflows/secret-guard.yml` (`--sarif` adds the
 Code Scanning upload). Finally it asks
 `[y/N] Commit and push .github/workflows/secret-guard.yml to GitHub now?`
 (`--yes` to assume yes, `--no-push` to never) so Actions starts
-protecting the repo immediately. Exit `0` on success/cancel, `2` on error.
+protecting the repo immediately. If the current directory is not
+writable (e.g. `C:\Windows\System32`), the clone silently goes to
+`%USERPROFILE%\Documents\GitHub\<repo>` instead. Exit `0` on success/cancel, `2` on error.
 
 ### `secret-guard init`
 
@@ -358,7 +360,7 @@ secret-guard scan --verify     # findings annotated active/revoked/unknown
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.6.1
+    rev: v0.6.2
     hooks:
       - id: secret-guard
 ```
