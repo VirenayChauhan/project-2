@@ -28,6 +28,289 @@ secret-guard install   # install the pre-commit hook
 git add . && git commit -m "..."   # hook scans staged changes
 ```
 
+## User manual
+
+A guided tour from installation through every feature: what to run,
+what you will see on screen, and what to do next. Per-flag reference
+lives in [Commands](#commands) below.
+
+### 1. Install and first run
+
+```bash
+pip install py-secret-guard          # first install
+pip install --upgrade py-secret-guard   # later upgrades
+secret-guard --version               # -> secret-guard 0.6.3
+```
+
+On Windows, use `py -m pip install --upgrade py-secret-guard` if `pip`
+is not on your PATH.
+
+Running `secret-guard` with no arguments opens the interactive menu on
+a terminal (in scripts/pipes it prints `--help` instead). Pick an
+action by number; the exact command is shown (`$ secret-guard scan`)
+before it runs, and secret-guard exits with that command's exit code.
+
+| Key | Action | Runs |
+|-----|--------|------|
+| `1` | Scan Staged Changes | `secret-guard scan` |
+| `2` | Scan Staged + Live Verify | `secret-guard scan --verify` |
+| `3` | Audit All Tracked Files | `secret-guard scan --all` |
+| `4` | Audit All (Ignore Comments & Tests) | `secret-guard scan --all --ignore-comments --ignore-tests` |
+| `5` | Scan Commit History (Last 100) | `secret-guard scan-history` |
+| `6` | Create / Refresh Baseline | `secret-guard baseline` |
+| `7` | Install Pre-Commit Hook | `secret-guard install` |
+| `8` | Initialize `.secretguard.yml` | `secret-guard init` |
+| `9` | Connect GitHub Repo (Picker) | `secret-guard connect` |
+| `0` | Exit | — |
+
+Modifier keys apply to `[1]`–`[5]`:
+
+| Key | Effect |
+|-----|--------|
+| `[C]` | Ignore Comments (adds `--ignore-comments`) |
+| `[T]` | Ignore Tests (adds `--ignore-tests`) |
+| `[V]` | Live Verify (adds `--verify`) |
+| `[B]` | Use Baseline — turn OFF to add `--no-baseline` |
+| `[G]` | Flip the global pre-commit hook (install / on / off) |
+
+`Ctrl+C` or `[0]` exits cleanly.
+
+### 2. Connect a GitHub repository — every step
+
+Start from **any** directory — even `C:\Windows\System32`:
+
+```powershell
+secret-guard connect
+```
+
+**Step 1 — pick a repository.** Your GitHub repositories appear in a
+table with visibility and default branch; `[M]` accepts a custom
+path/URL and `[0]` cancels:
+
+```
+                    Your GitHub repositories (3)
+┌─────┬────────────────────────┬───────────┬────────────────┐
+│     │ Repository             │ Visibility│ Default branch │
+│ [1] │ you/your-repo          │ private   │ main           │
+│ [2] │ you/blog               │ public    │ main           │
+│ [3] │ you/tools              │ public    │ develop        │
+│ [M] │ Enter custom path/URL  │           │                │
+│ [0] │ Cancel                 │           │                │
+└─────┴────────────────────────┴───────────┴────────────────┘
+Select repository: 1
+```
+
+Or skip the picker entirely: `secret-guard connect owner/repo`, a Git
+URL, or a local path works the same.
+
+**Step 2 — GitHub CLI.** If `gh` is not installed you get one
+question:
+
+```
+[Y/n] GitHub CLI (gh) is not installed. Install it now?
+```
+
+Accepting runs the native installer for your platform (`winget` on
+Windows, `brew` on macOS, `apt`/`dnf` on Linux). Then, if you are not
+logged in:
+
+```
+[Y/n] You are not logged into GitHub CLI. Log in via browser now?
+```
+
+Accepting runs `gh auth login --web --git-protocol https`. Already
+exporting `GITHUB_TOKEN` or `GH_TOKEN`? Both steps are skipped — the
+API is used directly.
+
+**Step 3 — clone.** The repository is cloned into the current
+directory — or, when that directory is not writable, silently into
+`%USERPROFILE%\Documents\GitHub\<repo>` (GitHub Desktop's convention):
+
+```
+Current directory is not writable; cloning into C:\Users\you\Documents\GitHub\your-repo.
+```
+
+An existing clone in either location is reused.
+
+**Step 4 — setup, one pass.** Three files are created inside the repo
+(`--no-hook` skips the hook; `--sarif` extends the workflow):
+
+```
+Created .secretguard.yml
+Installed pre-commit hook at .git/hooks/pre-commit
+Created .github/workflows/secret-guard.yml
+```
+
+**Step 5 — push the workflow.** So Actions starts protecting the repo
+immediately:
+
+```
+[y/N] Commit and push .github/workflows/secret-guard.yml to GitHub now?
+Pushed .github/workflows/secret-guard.yml to GitHub.
+```
+
+`--yes` assumes yes, `--no-push` never pushes (useful in scripts).
+`secret-guard setup-github` is an alias for `connect`. Exit `0` on
+success/cancel, `2` on error.
+
+### 3. Scan before you commit
+
+With the hook installed, every `git commit` scans the staged changes
+automatically. Run it manually any time:
+
+```bash
+secret-guard scan                     # staged changes (default)
+secret-guard scan --all               # every tracked file
+secret-guard scan --diff main..HEAD   # one branch's changes
+```
+
+Clean output:
+
+```
+✓ No secrets detected in staged changes.
+```
+
+(Legacy Windows consoles that cannot encode `✓` show `OK:` instead —
+same meaning, no action needed.)
+
+Findings render as a table — file, rule, severity, and a **redacted**
+snippet (raw secrets are never printed) — followed by:
+
+```
+✗ Remove the secret(s) above before committing, or add # nosecret to the line if this is a false positive.
+```
+
+Useful modifiers: `--ignore-tests`, `--ignore-comments`,
+`--fail-on critical|high|medium|low` (default `low`), `--format json`
+or `--format sarif`, `--no-baseline`.
+
+### 4. Audit everything and commit history
+
+```bash
+secret-guard scan --all --ignore-tests   # whole repo, skipping tests
+secret-guard scan-history                # last 100 commits
+secret-guard scan-history --fail-on high # typical CI gate
+```
+
+History findings include a remediation block built around
+`git filter-repo` — and a warning worth heeding: rewriting history
+does not un-leak a secret. Rotate every exposed credential after
+purging. Shallow clones only cover fetched commits (the scan warns;
+use `fetch-depth: 0` in CI).
+
+### 5. Hooks: local and global
+
+```bash
+secret-guard install             # hook for this repository
+secret-guard install --global    # one hook for all your repositories
+secret-guard hook status         # what is installed where
+secret-guard hook off            # pause in this repository
+secret-guard hook on             # re-enable
+```
+
+`install --global` sets `core.hooksPath`. If it already points
+somewhere else, secret-guard changes nothing and exits `2` unless you
+pass `--force` (existing hooks are backed up as `.bak`, never
+deleted). Local settings win over global — `hook off` in one
+repository pauses it there while your other repos stay protected, and
+`hook status` shows both layers:
+
+```
+secret-guard hook: ON (local)
+local:  installed, guard ON
+global: missing
+```
+
+`[G]` in the menu flips the global hook the same way. To pause the
+hook without uninstalling: `git config secretguard.enabled false`.
+
+### 6. Baseline: quiet known findings
+
+```bash
+secret-guard baseline             # fingerprint today's findings
+secret-guard scan                 # known findings no longer block
+secret-guard scan --no-baseline   # see everything again
+```
+
+The baseline stores `(file, rule, secret-hash)` fingerprints — never
+raw secrets, never line numbers — and is loaded automatically. Run
+`baseline` again to accept new findings on purpose.
+
+### 7. Verify live credentials
+
+```bash
+secret-guard scan --verify
+```
+
+Secrets with a safe, read-only check are tested against their
+provider:
+
+| Status | Meaning |
+|--------|---------|
+| `active` | the credential authenticates right now |
+| `revoked` | the provider definitively rejects it (401/403) |
+| `unknown` | timeout / network error / rate limit / 5xx |
+| `unverifiable` | rule has no safe read-only check |
+
+### 8. Configuration and false positives
+
+`secret-guard init` (or `connect`) writes `.secretguard.yml` with three
+keys: `ignore:` (glob patterns to skip), `ignore_tests:` (extra test
+globs for `--ignore-tests`), and `custom_rules:` (your own regex
+rules). Forbidden filenames like `.env` and `*.pem` are always flagged,
+even if ignored. For one-off false positives add `# nosecret` to the
+line. Details in [Configuration](#configuration).
+
+### 9. CI and GitHub Code Scanning
+
+The workflow that `connect` writes
+(`.github/workflows/secret-guard.yml`) scans every pull request
+(`secret-guard scan --diff "origin/<base>..HEAD"`) and, on pushes to
+`main`/`master`, the last 100 commits
+(`secret-guard scan-history --fail-on high`). With `--sarif` it also
+uploads findings to GitHub Code Scanning. Make the check required in
+Settings → Branches to block merges on secrets.
+
+### 10. Troubleshooting and exit codes
+
+**`No such command 'connect'.`** — your install predates 0.6.0:
+
+```powershell
+pip install --upgrade py-secret-guard
+secret-guard --version
+```
+
+**`UnicodeEncodeError: 'charmap' codec can't encode '\u2713'`** —
+fixed in 0.6.1; upgrade as above. On legacy Windows consoles the marks
+degrade to `OK:` / `FAILED:` and anything else unencodable prints as
+`?`. Windows Terminal shows the full `✓`/`✗` output.
+
+**`Error: clone of ... failed: fatal: could not create work tree dir
+...: Permission denied`** (often from `PS C:\Windows\System32>`) —
+fixed in 0.6.2: the clone silently relocates to
+`%USERPROFILE%\Documents\GitHub\<repo>`. If you still see the raw
+two-line error ending in `failed to run git: exit status 128`, you are
+on an older version — upgrade as above and check that
+`secret-guard --version` reports 0.6.2 or newer.
+
+**`Error: interactive menu requires a terminal (TTY).`** — the menu
+and the `connect` picker need a real terminal. In scripts, call the
+target command directly, or pass a repo:
+`secret-guard connect owner/repo`.
+
+**`Error: not inside a Git repository.`** — run from inside a repo, or
+pass the repo path/URL to `connect`.
+
+**`core.hooksPath is already set to '...'`** — another global hook
+manager owns `core.hooksPath`; pass `--force` to take over (its hooks
+are backed up as `.bak`, not deleted).
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | success — or the picker/menu was cancelled |
+| `1` | secrets found at or above `--fail-on` |
+| `2` | usage or environment error (bad flag, no TTY, not a repo, ...) |
+
 ## Commands
 
 ### `secret-guard menu`
@@ -360,7 +643,7 @@ secret-guard scan --verify     # findings annotated active/revoked/unknown
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.6.2
+    rev: v0.6.3
     hooks:
       - id: secret-guard
 ```
