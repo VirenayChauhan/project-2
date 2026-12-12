@@ -282,3 +282,118 @@ def test_pick_repo_render_fits_80_columns(monkeypatch):
     assert "Default branch" in out
     assert "Enter custom path/URL" in out
     assert "octo/alpha" in out
+
+
+# ---- clone relocation & error quality (v0.6.2) ----
+
+def test_default_clone_root_is_documents_github():
+    from pathlib import Path
+
+    from secret_guard.cli import _default_clone_root
+
+    assert _default_clone_root() == Path.home() / "Documents" / "GitHub"
+
+
+def test_dir_writable_probe(tmp_path):
+    from secret_guard.cli import _dir_writable
+
+    assert _dir_writable(tmp_path) is True
+    assert _dir_writable(tmp_path / "missing") is False
+
+
+def test_clone_relocates_when_cwd_not_writable(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    monkeypatch.chdir(locked)
+    root = tmp_path / "Documents" / "GitHub"
+    monkeypatch.setattr("secret_guard.cli._dir_writable", lambda p: False)
+    monkeypatch.setattr("secret_guard.cli._default_clone_root", lambda: root)
+    monkeypatch.setattr(ghr, "find_gh", lambda: None)
+    calls = []
+
+    def fake_run_process(args, *, capture=True, timeout=None, cwd=None):
+        calls.append((list(args), cwd))
+        if args[:2] == ["git", "clone"]:
+            demo = Path(cwd) / "demo"
+            demo.mkdir(parents=True)
+            git(demo, "init", "-q")
+            (demo / "app.py").write_text("x = 1\n")
+        return ghr.subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(ghr, "run_process", fake_run_process)
+    result = runner.invoke(app, ["connect", "octo/demo", "--no-push"])
+    assert result.exit_code == 0
+    out = _combined_output(result)
+    dest = root / "demo"
+    assert "Current directory is not writable; cloning into" in out
+    assert str(dest) in out
+    assert (dest / ".secretguard.yml").exists()
+    assert (dest / ".github" / "workflows" / "secret-guard.yml").exists()
+    clone_args, clone_cwd = next(c for c in calls if c[0][:2] == ["git", "clone"])
+    assert clone_args == ["git", "clone", "https://github.com/octo/demo.git"]
+    assert clone_cwd == str(root)
+
+
+def test_clone_relocate_uses_existing_clone(monkeypatch, tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    monkeypatch.chdir(locked)
+    root = tmp_path / "Documents" / "GitHub"
+    dest = root / "demo"
+    dest.mkdir(parents=True)
+    git(dest, "init", "-q")
+    (dest / "app.py").write_text("x = 1\n")
+    monkeypatch.setattr("secret_guard.cli._dir_writable", lambda p: False)
+    monkeypatch.setattr("secret_guard.cli._default_clone_root", lambda: root)
+    calls = []
+    monkeypatch.setattr(
+        ghr, "run_process",
+        lambda args, **kw: calls.append(list(args))
+        or ghr.subprocess.CompletedProcess(args, 0, "", ""),
+    )
+    result = runner.invoke(app, ["connect", "octo/demo", "--no-push"])
+    assert result.exit_code == 0
+    out = _combined_output(result)
+    assert "Current directory is not writable; using existing" in out
+    assert not any(c[:2] == ["git", "clone"] for c in calls)
+    assert (dest / ".secretguard.yml").exists()
+
+
+def test_clone_failure_is_single_line_error(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ghr, "find_gh", lambda: None)
+
+    def failing_run(args, **kw):
+        return ghr.subprocess.CompletedProcess(
+            args, 128, "",
+            "fatal: could not create work tree dir 'demo': Permission denied\n"
+            "failed to run git: exit status 128\n",
+        )
+
+    monkeypatch.setattr(ghr, "run_process", failing_run)
+    result = runner.invoke(app, ["connect", "octo/demo", "--no-push"])
+    assert result.exit_code == 2
+    out = _combined_output(result)
+    assert out.count("Error:") == 1
+    assert (
+        "clone of octo/demo failed: fatal: could not create work tree dir 'demo':"
+        " Permission denied"
+    ) in out
+    assert "failed to run git" not in out
+
+
+def test_clone_root_creation_failure_clean_error(monkeypatch, tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("file\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("secret_guard.cli._dir_writable", lambda p: False)
+    monkeypatch.setattr(
+        "secret_guard.cli._default_clone_root", lambda: blocker / "GitHub"
+    )
+    result = runner.invoke(app, ["connect", "octo/demo", "--no-push"])
+    assert result.exit_code == 2
+    out = _combined_output(result)
+    assert "cannot create clone directory" in out
+    assert out.count("Error:") == 1

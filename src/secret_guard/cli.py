@@ -516,6 +516,28 @@ def _pick_repo(repos, console=None) -> str | None:
         console.print("Invalid selection. Enter a number, [M], or [0].", style="red")
 
 
+def _default_clone_root() -> Path:
+    """Fallback parent directory for clones when CWD is not writable."""
+    return Path.home() / "Documents" / "GitHub"
+
+
+def _dir_writable(path: Path) -> bool:
+    """True when a file can be created in `path`.
+
+    os.access() lies about ACLs on Windows, so probe by writing.
+    """
+    probe = path / f".secretguard-write-test-{os.getpid()}"
+    try:
+        probe.touch()
+    except OSError:
+        return False
+    try:
+        probe.unlink()
+    except OSError:
+        pass
+    return True
+
+
 def _resolve_or_clone(target: str) -> Path:
     """Resolve `target` to a local repository directory, cloning if needed."""
     from secret_guard import github_repos as ghr
@@ -543,19 +565,44 @@ def _resolve_or_clone(target: str) -> Path:
     if (here / name).is_dir():
         return (here / name).resolve()
 
+    # Clone into the current directory when writable; otherwise fall back
+    # silently to the default clone root (e.g. C:\Windows\System32, the
+    # classic PowerShell starting directory, is not writable).
+    if _dir_writable(here):
+        dest_parent = here
+    else:
+        dest_parent = _default_clone_root()
+        try:
+            dest_parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise OperationalError(
+                f"cannot create clone directory {dest_parent}: {exc.strerror or exc}"
+            ) from None
+    dest = dest_parent / name
+    if dest.is_dir():
+        if dest_parent != here:
+            typer.echo(f"Current directory is not writable; using existing {dest}.")
+        return dest.resolve()
+    if dest_parent != here:
+        typer.echo(f"Current directory is not writable; cloning into {dest}.")
+
     gh = ghr.find_gh()
     if gh and ghr.gh_authenticated(gh):
-        result = ghr.run_process([gh, "repo", "clone", owner_repo], timeout=600)
+        result = ghr.run_process(
+            [gh, "repo", "clone", owner_repo], timeout=600, cwd=str(dest_parent),
+        )
     else:
         result = ghr.run_process(
             ["git", "clone", f"https://github.com/{owner_repo}.git"], timeout=600,
+            cwd=str(dest_parent),
         )
     if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        raise OperationalError(f"clone of {owner_repo} failed: {detail or 'unknown error'}")
-    if not (here / name).is_dir():
-        raise OperationalError(f"clone of {owner_repo} did not produce ./{name}")
-    return (here / name).resolve()
+        lines = (result.stderr or result.stdout or "").strip().splitlines()
+        first = next((line.strip() for line in lines if line.strip()), "")
+        raise OperationalError(f"clone of {owner_repo} failed: {first or 'unknown error'}")
+    if not dest.is_dir():
+        raise OperationalError(f"clone of {owner_repo} did not produce {dest}")
+    return dest.resolve()
 
 
 def _connect_interactive() -> bool:
