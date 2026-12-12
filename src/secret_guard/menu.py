@@ -4,8 +4,9 @@ A numbered menu over the everyday secret-guard workflows so nobody has
 to memorize CLI flags. Toggle modifiers ([C]/[T]/[V]/[B]) rewrite the
 command that runs, and the exact resolved `secret-guard ...` line is
 printed before execution so users learn the CLI syntax naturally. The
-menu runs the selected action and exits with that command's exit code
-(0 clean, 1 findings, 2 error).
+grid returns after every action (exit with the LAST action's exit code,
+0 clean, 1 findings, 2 error), and [R] picks which local repository
+the actions run against so the menu works from any directory.
 
 Design notes:
 - `rich` is imported lazily inside functions, exactly like `reporter.py`,
@@ -26,6 +27,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 
 def getchar() -> str:
@@ -162,22 +164,111 @@ def format_command(args: list[str]) -> str:
     return "secret-guard " + " ".join(args)
 
 
-def run_command(args: list[str]) -> int:
+def run_command(args: list[str], cwd: str | None = None) -> int:
     """Execute one CLI action and return its exit code.
 
     Runs the real CLI as a child process (`python -m secret_guard`, the
     same entry point the pre-commit hook uses) with stdio inherited, so
-    colors and output stream through untouched.
+    colors and output stream through untouched. ``cwd`` selects the
+    repository the action runs against (the [R] working repo).
     """
     try:
-        completed = subprocess.run([sys.executable, "-m", "secret_guard", *args])
+        completed = subprocess.run(
+            [sys.executable, "-m", "secret_guard", *args], cwd=cwd,
+        )
         return int(completed.returncode)
     except OSError:
         sys.stderr.write("Error: failed to run secret-guard.\n")
         return 2
 
 
-def render_menu(console, toggles: dict[str, bool]) -> None:
+def _find_repo_root(path: Path) -> Path | None:
+    """Nearest Git repository root at or above ``path`` (None outside)."""
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists() or (candidate / ".git").is_file():
+            return candidate
+    return None
+
+
+def repo_display_name(path: Path) -> str:
+    """owner/repo from the origin remote, falling back to the folder name."""
+    result = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=str(path), capture_output=True, text=True,
+    )
+    if result.returncode == 0:
+        from secret_guard.cli import _owner_repo_of
+
+        owner_repo = _owner_repo_of((result.stdout or "").strip())
+        if owner_repo:
+            return owner_repo
+    return path.name
+
+
+def discover_repos() -> list[tuple[str, Path]]:
+    """Local clones under the default clone root (fast, offline)."""
+    from secret_guard.cli import _default_clone_root
+
+    root = _default_clone_root()
+    found: list[tuple[str, Path]] = []
+    if root.is_dir():
+        for child in sorted(root.iterdir()):
+            if child.is_dir() and (
+                (child / ".git").exists() or (child / ".git").is_file()
+            ):
+                found.append((repo_display_name(child), child))
+    return found
+
+
+def _repo_choices() -> list[tuple[str, Path]]:
+    """Working-repo candidates: current folder first, then local clones."""
+    choices: list[tuple[str, Path]] = []
+    seen: set[Path] = set()
+    root = _find_repo_root(Path.cwd())
+    if root is not None:
+        choices.append(("current folder", root))
+        seen.add(root.resolve())
+    for name, path in discover_repos():
+        if path.resolve() not in seen:
+            choices.append((name, path))
+            seen.add(path.resolve())
+    return choices
+
+
+def _pick_working_repo(console, choices) -> tuple[str, Path] | None:
+    """Numbered picker over local repositories; None on cancel/EOF."""
+    if not choices:
+        console.print(
+            "No repositories found here - run [9] connect first.", style="yellow"
+        )
+        return None
+    for i, (name, path) in enumerate(choices, start=1):
+        console.print(f"  [{i}] {name}  ({path})")
+    while True:
+        try:
+            choice = input("Select repository: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        if choice in ("0", ""):
+            return None
+        if choice.isdigit() and 1 <= int(choice) <= len(choices):
+            return choices[int(choice) - 1]
+        needle = choice.lower()
+        matches = [
+            c for c in choices
+            if c[0].lower() == needle or c[0].split("/")[-1].lower() == needle
+        ]
+        if len(matches) == 1:
+            return matches[0]
+        console.print("Invalid selection. Enter a number or [0].", style="red")
+
+
+def render_menu(
+    console,
+    toggles: dict[str, bool],
+    workname: str | None = None,
+    outside_repo: bool = False,
+) -> None:
     """Draw the Command Matrix panel (grid + toggles + prompt hint)."""
     from rich.panel import Panel
     from rich.table import Table
@@ -234,13 +325,26 @@ def render_menu(console, toggles: dict[str, bool]) -> None:
         g_line.append("OFF", style="dim")
     console.print(g_line)
 
+    r_line = Text()
+    r_line.append("[R] ", style="bold")
+    r_line.append("Working repo: ")
+    r_line.append(workname or "current folder", style="green" if workname else "dim")
+    console.print(r_line)
+    if outside_repo:
+        console.print(
+            Text(
+                "Not inside a Git repository - press [R] to pick one.",
+                style="yellow",
+            )
+        )
+
     console.print(Text("Toggles apply to [1]-[5]; [B] OFF adds --no-baseline; [G] flips the global hook.", style="dim"))
     prompt = Text()
     prompt.append("Select ", style="bold")
     prompt.append("[0-9]", style="bold cyan")
     prompt.append(" (or ", style="bold")
     prompt.append("C/T/V/B", style="bold")
-    prompt.append(" to toggle): ", style="bold")
+    prompt.append(" to toggle, R to pick a repo): ", style="bold")
     console.print(prompt, end="")
 
 
@@ -261,9 +365,19 @@ def run_menu(console=None) -> int:
         console = Console()
     toggles = default_toggles()
     last_code = 0
+    outside = _find_repo_root(Path.cwd()) is None
+    workname: str | None = None
+    workdir: Path | None = None
+    if outside:
+        picked = _pick_working_repo(console, _repo_choices())
+        if picked is not None:
+            workname, workdir = picked
     try:
         while True:
-            render_menu(console, toggles)
+            render_menu(
+                console, toggles, workname=workname,
+                outside_repo=outside and workdir is None,
+            )
             key = getchar()
             if key in ("\x03", "\x04", "\x1b", ""):  # Ctrl+C / Ctrl+D / ESC / EOF
                 console.print("")
@@ -282,6 +396,12 @@ def run_menu(console=None) -> int:
                     console.print(f"Global hook update failed (exit {code}).", style="red")
                 console.print("")
                 continue
+            if lowered == "r":
+                picked = _pick_working_repo(console, _repo_choices())
+                if picked is not None:
+                    workname, workdir = picked
+                console.print("")
+                continue
             if lowered in TOGGLES:
                 toggles[lowered] = not toggles[lowered]
                 console.print("")
@@ -292,7 +412,10 @@ def run_menu(console=None) -> int:
                 if args is None:  # [0] Exit
                     return last_code
                 console.print(f"$ {format_command(args)}", style="bold yellow")
-                last_code = run_command(args)
+                if workdir is not None and key in "12345678":
+                    last_code = run_command(args, cwd=str(workdir))
+                else:
+                    last_code = run_command(args)
                 console.print("")
                 continue
             shown = repr(key) if key.isprintable() else "control key"
