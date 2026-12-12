@@ -9,10 +9,13 @@ commit does not remove it from `.git/objects`.)
 ## Install
 
 ```bash
-pipx install secret-guard        # recommended
+pipx install py-secret-guard        # recommended
 # or
-pip install secret-guard
+pip install py-secret-guard
 ```
+
+The PyPI distribution is `py-secret-guard`; the CLI command is still
+`secret-guard` (and the import package is still `secret_guard`).
 
 Requires Python 3.11+ and `git` on your `PATH`.
 
@@ -184,7 +187,7 @@ files (images, archives, fonts, …). Forbidden filenames always win over
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.2.0
+    rev: v0.2.1
     hooks:
       - id: secret-guard
 ```
@@ -201,7 +204,7 @@ pytest
 Pushing a `v*` tag runs `.github/workflows/release.yml`: tests across
 Python 3.11–3.13, a tag/version consistency check, then a PyPI upload via
 Trusted Publishing (OIDC, no tokens to store). One-time setup on PyPI:
-create the `secret-guard` project and register a trusted publisher for
+create the `py-secret-guard` project and register a trusted publisher for
 `VirenayChauhan/project-2`, workflow `release.yml`, environment `pypi`.
 The GitHub environment `pypi` is referenced by the workflow.
 
