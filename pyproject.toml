@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "py-secret-guard"
-version = "0.6.2"
+version = "0.6.3"
 description = "Pre-commit secret & vulnerability scanner CLI"
 readme = "README.md"
 requires-python = ">=3.11"
