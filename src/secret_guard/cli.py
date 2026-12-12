@@ -5,6 +5,7 @@ Commands:
                 commit range. Exit 1 if secrets are found, 0 if clean,
                 2 on operational errors.
   scan-history  Scan commit history and print purge/remediation commands.
+  baseline      Snapshot current findings into .secretguard-baseline.json.
   install       Install the git pre-commit hook.
   init          Create a default .secretguard.yml in the repo root.
 """
@@ -20,7 +21,18 @@ from pathlib import Path
 import typer
 
 from secret_guard import __version__
+from secret_guard.baseline import (
+    BASELINE_FILENAME,
+    filter_findings as filter_baseline,
+    load_baseline,
+    write_baseline,
+)
 from secret_guard.config import load_config
+from secret_guard.context import (
+    TEST_PATH_DEFAULTS,
+    filter_comment_findings,
+    filter_test_lines,
+)
 from secret_guard.git_diff import (
     get_all_lines,
     get_all_paths,
@@ -28,9 +40,11 @@ from secret_guard.git_diff import (
     get_range_paths,
     get_staged_lines,
     get_staged_paths,
+    new_side_text_getter,
 )
 from secret_guard.history import check_git_version, commit_paths, history_records, is_shallow
 from secret_guard.models import OperationalError, is_blocking
+from secret_guard.parallel import scan_lines_parallel
 from secret_guard.reporter import (
     GITHUB_SARIF_RESULT_CAP,
     render_findings,
@@ -40,6 +54,7 @@ from secret_guard.reporter import (
     remediation_commands,
 )
 from secret_guard.scanner import scan_lines
+from secret_guard.verify import verify_findings
 
 app = typer.Typer(
     help="secret-guard — pre-commit secret & vulnerability scanner",
@@ -59,6 +74,11 @@ DEFAULT_CONFIG = """\
 ignore:
   # - "*.min.js"
   # - "vendor/**"
+#
+# ignore_tests: extra test-location globs for --ignore-tests (extends the
+#               built-in tests/, __tests__/, spec/, *_test.*, *.test.*, ...).
+ignore_tests:
+  # - "fixtures/**"
 #
 # custom_rules: additional regex rules.
 # custom_rules:
@@ -92,12 +112,22 @@ def _emit(
     fail_on: str,
     mode_label: str,
     show_commit: bool = False,
+    show_status: bool = False,
     commits_scanned: int | None = None,
+    baseline_suppressed: int | None = None,
     remediation: str | None = None,
     remediation_json: list[str] | None = None,
 ) -> None:
     if fmt == "table":
-        render_findings(findings, mode_label=mode_label, fail_on=fail_on, show_commit=show_commit)
+        render_findings(
+            findings, mode_label=mode_label, fail_on=fail_on,
+            show_commit=show_commit, show_status=show_status,
+        )
+        if baseline_suppressed:
+            typer.echo(
+                f"(Baseline: {baseline_suppressed} known finding(s) suppressed — "
+                f"run 'secret-guard baseline' to refresh.)"
+            )
         if remediation:
             typer.echo("")
             typer.echo(remediation)
@@ -105,6 +135,7 @@ def _emit(
         typer.echo(render_json(
             findings, fail_on=fail_on, commits_scanned=commits_scanned,
             remediation=remediation_json,
+            baseline_suppressed=baseline_suppressed if baseline_suppressed is not None else None,
         ))
     else:  # sarif
         typer.echo(render_sarif(findings, fail_on=fail_on))
@@ -132,6 +163,23 @@ def scan(
         "low", "--fail-on",
         help="Minimum severity that fails the scan: critical, high, medium, or low (default).",
     ),
+    ignore_comments: bool = typer.Option(
+        False, "--ignore-comments",
+        help="Suppress findings whose match sits inside a comment (string-aware).",
+    ),
+    ignore_tests: bool = typer.Option(
+        False, "--ignore-tests",
+        help="Suppress content findings in test locations (tests/, *_test.py, *.spec.*, ...). "
+             "Forbidden filenames always keep firing.",
+    ),
+    verify: bool = typer.Option(
+        False, "--verify",
+        help="Live, read-only token verification (network; annotations only, never affects exit codes).",
+    ),
+    no_baseline: bool = typer.Option(
+        False, "--no-baseline",
+        help="Ignore .secretguard-baseline.json and report every finding.",
+    ),
 ) -> None:
     """Scan for secrets. Exit 1 if any are found, 0 if clean, 2 on error."""
     try:
@@ -144,10 +192,12 @@ def scan(
             lines = get_range_lines(diff)
             paths = get_range_paths(diff)
             mode_label = f"diff {diff}"
+            text_getter = new_side_text_getter("rev", rev=diff.split("..")[-1] or "HEAD")
         elif all_changes:
             lines = get_all_lines()
             paths = get_all_paths()
             mode_label = "all tracked files"
+            text_getter = new_side_text_getter("worktree")
         else:
             if not staged:
                 raise OperationalError(
@@ -156,11 +206,30 @@ def scan(
             lines = get_staged_lines()
             paths = get_staged_paths()
             mode_label = "staged changes"
-        findings = scan_lines(lines, cfg, paths=paths)
+            text_getter = new_side_text_getter("index")
+        if ignore_tests:
+            # Content-only filter: forbidden filenames keep firing everywhere.
+            # Config `ignore_tests:` globs extend the built-in defaults.
+            lines = filter_test_lines(
+                lines, tuple(TEST_PATH_DEFAULTS) + tuple(cfg.ignore_tests)
+            )
+        if all_changes:
+            findings = scan_lines_parallel(lines, cfg, paths=paths)
+        else:
+            findings = scan_lines(lines, cfg, paths=paths)
+        if ignore_comments:
+            findings = filter_comment_findings(findings, text_getter)
+        if verify:
+            verify_findings(findings, text_getter)
+        baseline = None if no_baseline else load_baseline()
+        findings, suppressed = filter_baseline(findings, baseline)
     except OperationalError as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
-    _emit(findings, fmt=fmt, fail_on=fail, mode_label=mode_label)
+    _emit(
+        findings, fmt=fmt, fail_on=fail, mode_label=mode_label,
+        show_status=verify, baseline_suppressed=suppressed,
+    )
 
 
 @app.command()
@@ -171,6 +240,10 @@ def scan_history(
     fail_on: str = typer.Option(
         "low", "--fail-on",
         help="Minimum severity that fails the scan: critical, high, medium, or low (default).",
+    ),
+    no_baseline: bool = typer.Option(
+        False, "--no-baseline",
+        help="Ignore .secretguard-baseline.json and report every finding.",
     ),
 ) -> None:
     """Scan commit history for secrets and print purge/remediation commands.
@@ -194,6 +267,8 @@ def scan_history(
         findings = []
         for sha, lines in records:
             findings.extend(scan_lines(lines, cfg, paths=commit_paths(sha), commit=sha))
+        baseline = None if no_baseline else load_baseline()
+        findings, suppressed = filter_baseline(findings, baseline)
     except OperationalError as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
@@ -206,9 +281,39 @@ def scan_history(
         mode_label=mode_label,
         show_commit=True,
         commits_scanned=len(records),
+        baseline_suppressed=suppressed,
         remediation=render_remediation(findings) if findings else None,
         remediation_json=remediation_commands(findings) if findings else None,
     )
+
+
+@app.command()
+def baseline(
+    config: Path | None = typer.Option(None, "--config", help="Path to a config file."),
+    output: Path = typer.Option(
+        BASELINE_FILENAME, "--output",
+        help="Where to write the baseline snapshot (default: .secretguard-baseline.json).",
+    ),
+) -> None:
+    """Snapshot current findings into a baseline file.
+
+    Scans ALL tracked files and writes one entry per finding, keyed by
+    (file, rule, secret hash) — never raw secrets, never line numbers.
+    Later `scan` runs suppress baselined findings and only block on NEW
+    secrets. Re-running refreshes the snapshot (stale entries are pruned).
+    The baseline is only ever written here, never by `scan`.
+    """
+    try:
+        cfg = load_config(config)
+        lines = get_all_lines()
+        paths = get_all_paths()
+        findings = scan_lines(lines, cfg, paths=paths)
+        count = write_baseline(findings, output)
+    except OperationalError as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"Baseline written: {output} ({count} finding(s) recorded).")
+    raise typer.Exit(0)
 
 
 def _git(*args: str) -> str:

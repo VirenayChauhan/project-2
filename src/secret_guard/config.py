@@ -40,6 +40,9 @@ class CustomRule:
 class Config:
     ignore_patterns: list[str] = field(default_factory=list)
     custom_rules: list[CustomRule] = field(default_factory=list)
+    # Extra test-location globs for --ignore-tests (merged with the
+    # built-in defaults in secret_guard.context).
+    ignore_tests: list[str] = field(default_factory=list)
     source: Path | None = None
 
 
@@ -131,8 +134,17 @@ def load_config(explicit: Path | None = None) -> Config:
             severity=str(entry.get("severity", "high")),
             description=str(entry.get("description", "")),
         ))
+    ignore_tests = data.get("ignore_tests", []) or []
+    if not isinstance(ignore_tests, list):
+        raise OperationalError(
+            f"'ignore_tests' in {path} must be a list of glob patterns, "
+            f"not a {type(ignore_tests).__name__}."
+        )
+    if not all(isinstance(item, str) for item in ignore_tests):
+        raise OperationalError(f"Every 'ignore_tests' entry in {path} must be a string.")
     return Config(
         ignore_patterns=list(ignore),
         custom_rules=rules,
+        ignore_tests=list(ignore_tests),
         source=path,
     )
