@@ -16,8 +16,6 @@ prints `--help` in non-interactive/CI shells.
 
 from __future__ import annotations
 
-import os
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -47,6 +45,14 @@ from secret_guard.git_diff import (
     new_side_text_getter,
 )
 from secret_guard.history import check_git_version, commit_paths, history_records, is_shallow
+from secret_guard.hooks import (
+    hook_status_lines,
+    install_global,
+    hooks_in_repo,
+    render_local_hook,
+    set_enabled,
+    write_hook,
+)
 from secret_guard.models import OperationalError, is_blocking
 from secret_guard.parallel import scan_lines_parallel
 from secret_guard.reporter import (
@@ -385,40 +391,83 @@ def _hooks_dir() -> Path:
 
 
 @app.command()
-def install() -> None:
+def install(
+    global_: bool = typer.Option(
+        False, "--global",
+        help="Install for every repository (~/.git-hooks + global core.hooksPath).",
+    ),
+    force: bool = typer.Option(
+        False, "--force",
+        help="Replace a conflicting global core.hooksPath (use with --global).",
+    ),
+) -> None:
     """Install the git pre-commit hook (backs up any existing hook)."""
+    if global_:
+        try:
+            messages = install_global(force=force)
+        except OperationalError as e:
+            typer.echo(f"Error: {e}", err=True)
+            raise typer.Exit(2) from None
+        for message in messages:
+            typer.echo(message)
+        raise typer.Exit(0)
+
     try:
         hooks_dir = _hooks_dir()
     except OperationalError as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
 
-    # Forward slashes are safe under Git for Windows' sh (MSYS), where
-    # backslash paths inside shlex.quote can be mangled.
-    python_path = sys.executable.replace("\\", "/")
-    hook_content = (
-        "#!/bin/sh\n"
-        "# Installed by secret-guard — do not edit.\n"
-        f"exec {shlex.quote(python_path)} -m secret_guard scan\n"
-    )
     hook_path = hooks_dir / "pre-commit"
-
-    if hook_path.exists():
-        existing = hook_path.read_text(encoding="utf-8", errors="replace")
-        if existing == hook_content:
-            typer.echo(f"Hook already installed at {hook_path}")
-            raise typer.Exit(0)
-        backup_path = hooks_dir / "pre-commit.bak"
-        backup_path.write_text(existing, encoding="utf-8")
-        typer.echo(f"Backed up existing hook to {backup_path}")
-
-    hooks_dir.mkdir(parents=True, exist_ok=True)
-    hook_path.write_text(hook_content, encoding="utf-8")
-    try:
-        os.chmod(hook_path, 0o755)
-    except OSError:
-        pass  # exec bit is meaningless on some platforms (e.g. Windows)
+    status, backup_message = write_hook(hook_path, render_local_hook())
+    if backup_message:
+        typer.echo(backup_message)
+    if status == "unchanged":
+        typer.echo(f"Hook already installed at {hook_path}")
+        raise typer.Exit(0)
     typer.echo(f"Installed pre-commit hook at {hook_path}")
+
+
+@app.command()
+def hook(
+    action: str = typer.Argument(..., help="What to do: on, off, or status."),
+    global_: bool = typer.Option(
+        False, "--global", help="Use global config (default outside a repository).",
+    ),
+    local_: bool = typer.Option(
+        False, "--local", help="Force repository-local config (default inside a repository).",
+    ),
+) -> None:
+    """Toggle or inspect the hook guard (`secretguard.enabled`).
+
+    `off` makes installed hooks exit silently in scope, `on` re-enables
+    them, and `status` reports local and global install/guard state.
+    Local config overrides global, so one repository can opt out of a
+    global install. Exit 0 on success, 2 on error.
+    """
+    try:
+        act = _validate_choice(action, ("on", "off", "status"), "action")
+        if global_ and local_:
+            raise OperationalError("--global and --local are mutually exclusive.")
+        in_repo = hooks_in_repo()
+        if act == "status":
+            for line in hook_status_lines(in_repo):
+                typer.echo(line)
+            raise typer.Exit(0)
+        if global_:
+            scope = "global"
+        elif local_:
+            scope = "local"
+        else:
+            scope = "local" if in_repo else "global"
+        if scope == "local" and not in_repo:
+            raise OperationalError("--local requires a Git repository.")
+        set_enabled(act == "on", scope=scope)
+    except OperationalError as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"secret-guard hook: {'ON' if act == 'on' else 'OFF'} ({scope})")
+    raise typer.Exit(0)
 
 
 @app.command()

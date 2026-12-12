@@ -274,3 +274,58 @@ def test_run_command_real_scan_exit_codes(git_repo, monkeypatch):
     subprocess.run(["git", "add", "app.py"], cwd=git_repo, check=True, capture_output=True)
     monkeypatch.setattr(menu, "getchar", key_reader(["1"]))
     assert menu.run_menu(fake_console()) == 1
+
+
+# ---- [G] global hook switch and dynamic [7] (v0.5.0) ----
+
+def test_menu_g_flips_global_hook(monkeypatch):
+    for state, expected in (
+        ("missing", ["install", "--global"]),
+        ("on", ["hook", "off", "--global"]),
+        ("off", ["hook", "on", "--global"]),
+    ):
+        calls = []
+        monkeypatch.setattr(menu, "read_global_hook_state", lambda s=state: s)
+        monkeypatch.setattr(menu, "getchar", key_reader(["g", "0"]))
+        monkeypatch.setattr(menu, "run_command", lambda args: calls.append(args) or 0)
+        assert menu.run_menu(fake_console()) == 0
+        assert calls == [expected]
+
+
+def test_menu_g_failure_shows_message_and_continues(monkeypatch):
+    monkeypatch.setattr(menu, "read_global_hook_state", lambda: "on")
+    monkeypatch.setattr(menu, "getchar", key_reader(["g", "0"]))
+    monkeypatch.setattr(menu, "run_command", lambda args: 2)
+    console = fake_console()
+    assert menu.run_menu(console) == 0  # menu continues after a failed flip
+    assert "Global hook update failed (exit 2)" in buffer_of(console)
+
+
+def test_menu_action7_global_when_missing_local_when_installed(monkeypatch):
+    for state, expected in (("missing", ["install", "--global"]), ("on", ["install"])):
+        calls = []
+        monkeypatch.setattr(menu, "read_global_hook_state", lambda s=state: s)
+        monkeypatch.setattr(menu, "getchar", key_reader(["7"]))
+        monkeypatch.setattr(menu, "run_command", lambda args: calls.append(args) or 0)
+        assert menu.run_menu(fake_console()) == 0
+        assert calls == [expected]
+
+
+def test_menu_render_shows_global_hook_states(monkeypatch):
+    for state, label in (
+        ("missing", "Global Hook: Not Installed"),
+        ("on", "Global Hook: ON"),
+        ("off", "Global Hook: OFF"),
+    ):
+        monkeypatch.setattr(menu, "read_global_hook_state", lambda s=state: s)
+        console = fake_console()
+        menu.render_menu(console, menu.default_toggles())
+        out = buffer_of(console)
+        assert label in out
+        for line in out.splitlines():
+            assert len(line) <= 80
+        # [7]'s displayed equivalent tracks the state.
+        if state == "missing":
+            assert "secret-guard install --global" in out
+        else:
+            assert "secret-guard install --global" not in out
