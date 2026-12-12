@@ -30,6 +30,37 @@ git add . && git commit -m "..."   # hook scans staged changes
 
 ## Commands
 
+### `secret-guard menu`
+
+An interactive Command Matrix for anyone who does not want to memorize
+CLI flags. Run `secret-guard menu` — or just `secret-guard` in a
+terminal — and pick a numbered action:
+
+```text
+[1] Scan Staged Changes            secret-guard scan
+[2] Scan Staged + Live Verify      secret-guard scan --verify
+[3] Audit All Tracked Files        secret-guard scan --all
+[4] Audit All (Ignore Comments & Tests)
+                                   secret-guard scan --all --ignore-comments --ignore-tests
+[5] Scan Commit History (Last 100) secret-guard scan-history
+[6] Create / Refresh Baseline      secret-guard baseline
+[7] Install Pre-Commit Hook        secret-guard install
+[8] Initialize .secretguard.yml    secret-guard init
+[0] Exit
+```
+
+Modifier toggles (`C` Ignore Comments, `T` Ignore Tests, `V` Live
+Verify, `B` Use Baseline — flip with a single keystroke) rewrite the
+command for scan actions `[1]`–`[5]`; `B` OFF appends `--no-baseline`.
+The exact resolved `secret-guard ...` command is printed before it runs,
+so the CLI syntax teaches itself, and the menu exits with the command's
+exit code (`0`/`1`/`2`).
+
+Bare `secret-guard` (no arguments) opens the menu on a terminal and
+prints `--help` in non-interactive/CI shells. `secret-guard menu` without
+a TTY exits `2` with `Error: interactive menu requires a terminal (TTY).`
+Ctrl+C and Ctrl+D exit cleanly with `0`.
+
 ### `secret-guard scan`
 
 Scans for secrets and prints a table of findings.
@@ -265,7 +296,7 @@ secret-guard scan --verify     # findings annotated active/revoked/unknown
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.3.0
+    rev: v0.4.0
     hooks:
       - id: secret-guard
 ```
@@ -294,6 +325,9 @@ with `git filter-repo` remediation, expanded detector pack.
 Shipped in v3: baseline allowlisting (`.secretguard-baseline.json`),
 comment/test-mock filtering (`--ignore-comments`, `--ignore-tests`),
 live read-only verification (`--verify`), parallel `--all` scanning.
+
+Shipped in v4: interactive Command Matrix (`secret-guard menu`) with
+modifier toggles and resolved-command preview.
 
 Future ideas:
 
