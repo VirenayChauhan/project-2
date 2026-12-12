@@ -46,34 +46,42 @@ On Windows, use `py -m pip install --upgrade py-secret-guard` if `pip`
 is not on your PATH.
 
 Running `secret-guard` with no arguments opens the interactive menu on
-a terminal (in scripts/pipes it prints `--help` instead). Pick an
-action by number; the exact command is shown (`$ secret-guard scan`)
-before it runs, and secret-guard exits with that command's exit code.
+a terminal (in scripts/pipes it prints `--help` instead). This is the
+Command Matrix:
 
-| Key | Action | Runs |
-|-----|--------|------|
-| `1` | Scan Staged Changes | `secret-guard scan` |
-| `2` | Scan Staged + Live Verify | `secret-guard scan --verify` |
-| `3` | Audit All Tracked Files | `secret-guard scan --all` |
-| `4` | Audit All (Ignore Comments & Tests) | `secret-guard scan --all --ignore-comments --ignore-tests` |
-| `5` | Scan Commit History (Last 100) | `secret-guard scan-history` |
-| `6` | Create / Refresh Baseline | `secret-guard baseline` |
-| `7` | Install Pre-Commit Hook | `secret-guard install` |
-| `8` | Initialize `.secretguard.yml` | `secret-guard init` |
-| `9` | Connect GitHub Repo (Picker) | `secret-guard connect` |
-| `0` | Exit | — |
+```
+               ─── secret-guard Command Matrix ───
+┌──────────────────────────────────────────────────────────────────┐
+│                                                                  │
+│  [1] Scan Staged Changes             secret-guard scan           │
+│  [2] Scan Staged + Live Verify       secret-guard scan --verify  │
+│  [3] Audit All Tracked Files         secret-guard scan --all     │
+│  [4] Audit All (Ignore Comments &    secret-guard scan --all     │
+│      Tests)                           --ignore-comments          │
+│                                      --ignore-tests              │
+│  [5] Scan Commit History (Last 100)  secret-guard scan-history   │
+│  [6] Create / Refresh Baseline       secret-guard baseline       │
+│  [7] Install Pre-Commit Hook         secret-guard install        │
+│  [8] Initialize .secretguard.yml     secret-guard init           │
+│  [9] Connect GitHub Repo (Picker)    secret-guard connect        │
+│  [0] Exit                                                         │
+│                                                                  │
+└──────────────────────────────────────────────────────────────────┘
+  [C] Ignore Comments: OFF    [T] Ignore Tests: OFF
+  [V] Live Verify: OFF        [B] Use Baseline: ON
+  [G] Global Hook: ON
+  Toggles apply to [1]-[5]; [B] OFF adds --no-baseline; [G] flips the
+  global hook.
+  Select [0-9] (or C/T/V/B to toggle):
+```
 
-Modifier keys apply to `[1]`–`[5]`:
-
-| Key | Effect |
-|-----|--------|
-| `[C]` | Ignore Comments (adds `--ignore-comments`) |
-| `[T]` | Ignore Tests (adds `--ignore-tests`) |
-| `[V]` | Live Verify (adds `--verify`) |
-| `[B]` | Use Baseline — turn OFF to add `--no-baseline` |
-| `[G]` | Flip the global pre-commit hook (install / on / off) |
-
-`Ctrl+C` or `[0]` exits cleanly.
+Pick an action by number; the exact command is shown
+(`$ secret-guard scan`) before it runs. The grid then **returns**, so
+you can chain tasks in one session — the menu exits with the **last
+action's exit code** via `[0]`, `Esc`, `Ctrl+C`, or `EOF`. The
+`[C]`/`[T]`/`[V]`/`[B]` keys toggle modifiers for `[1]`–`[5]`
+(combine as many as you like), and `[G]` flips the global pre-commit
+hook without leaving the menu.
 
 ### 2. Connect a GitHub repository — every step
 
@@ -84,8 +92,9 @@ secret-guard connect
 ```
 
 **Step 1 — pick a repository.** Your GitHub repositories appear in a
-table with visibility and default branch; `[M]` accepts a custom
-path/URL and `[0]` cancels:
+table with visibility and default branch; pick by number **or type the
+repo name** (`orbital-tracker` or `you/your-repo`) — `[M]` accepts a
+custom path/URL and `[0]` cancels:
 
 ```
                     Your GitHub repositories (3)
@@ -643,7 +652,7 @@ secret-guard scan --verify     # findings annotated active/revoked/unknown
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.6.3
+    rev: v0.7.0
     hooks:
       - id: secret-guard
 ```
