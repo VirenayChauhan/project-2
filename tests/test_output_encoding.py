@@ -7,6 +7,7 @@ residual unicode (e.g. file names) can never crash output either.
 """
 
 import io
+import subprocess
 import types
 
 from typer.testing import CliRunner
@@ -66,9 +67,8 @@ def test_clean_scan_message_degrades(monkeypatch, capsys):
 
 
 def test_findings_output_degrades_end_to_end(git_repo, monkeypatch):
-    from tests.test_cli import stage
-
-    stage(git_repo, "app.py", f'key = "{FAKE_KEY}"\n')
+    (git_repo / "app.py").write_text(f'key = "{FAKE_KEY}"\n', encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], cwd=git_repo, check=True, capture_output=True)
     monkeypatch.chdir(git_repo)
     monkeypatch.setattr(term, "_stream_encoding", lambda s: "cp1252")
     result = runner.invoke(app, ["scan"])
