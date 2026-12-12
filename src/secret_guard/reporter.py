@@ -14,6 +14,7 @@ from urllib.parse import quote
 
 from secret_guard import __version__
 from secret_guard.models import SEVERITY_RANK, Finding, is_blocking
+from secret_guard.term import safe
 
 _SEVERITY_STYLES = {
     "critical": "bold red",
@@ -53,7 +54,7 @@ def render_findings(
 
     console = Console()
     if not findings:
-        console.print(f"[green]✓[/green] No secrets detected in {mode_label}.")
+        console.print(safe(f"[green]✓[/green] No secrets detected in {mode_label}."))
         return
 
     non_blocking = [f for f in findings if not is_blocking(f, fail_on)]
@@ -102,8 +103,10 @@ def render_findings(
             f"{fail_on} (non-blocking)."
         )
     console.print(
-        "[red]✗[/red] Remove the secret(s) above before committing, "
-        "or add [bold]# nosecret[/bold] to the line if this is a false positive."
+        safe(
+            "[red]✗[/red] Remove the secret(s) above before committing, "
+            "or add [bold]# nosecret[/bold] to the line if this is a false positive."
+        )
     )
 
 

@@ -65,6 +65,7 @@ from secret_guard.reporter import (
     remediation_commands,
 )
 from secret_guard.scanner import scan_lines
+from secret_guard.term import harden_streams, safe
 from secret_guard.verify import verify_findings
 
 app = typer.Typer(
@@ -110,6 +111,7 @@ def _main(
     ctx: typer.Context,
     version: bool = typer.Option(False, "--version", is_eager=True, help="Show version and exit."),
 ) -> None:
+    harden_streams()
     if version:
         typer.echo(f"secret-guard {__version__}")
         raise typer.Exit()
@@ -148,13 +150,13 @@ def _emit(
             show_commit=show_commit, show_status=show_status,
         )
         if baseline_suppressed:
-            typer.echo(
+            typer.echo(safe(
                 f"(Baseline: {baseline_suppressed} known finding(s) suppressed — "
                 f"run 'secret-guard baseline' to refresh.)"
-            )
+            ))
         if remediation:
             typer.echo("")
-            typer.echo(remediation)
+            typer.echo(safe(remediation))
     elif fmt == "json":
         typer.echo(render_json(
             findings, fail_on=fail_on, commits_scanned=commits_scanned,
@@ -282,8 +284,11 @@ def scan_history(
         check_git_version()
         if is_shallow():
             typer.echo(
-                "Warning: shallow clone detected — history scan only covers the "
-                "fetched commits (use 'fetch-depth: 0' in CI).",
+                safe(
+                    "Warning: shallow clone detected — history scan only covers the "
+                    "fetched commits (use 'fetch-depth: 0' in CI).",
+                    sys.stderr,
+                ),
                 err=True,
             )
         cfg = load_config(config)
