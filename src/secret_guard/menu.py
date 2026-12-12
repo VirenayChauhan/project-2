@@ -96,17 +96,56 @@ def default_toggles() -> dict[str, bool]:
     return {key: on for key, (_label, _flag, on) in TOGGLES.items()}
 
 
-def resolve_args(action_key: str, toggles: dict[str, bool]) -> list[str] | None:
+def read_global_hook_state() -> str:
+    """Live [G] state: 'missing' | 'on' | 'off' (see secret_guard.hooks)."""
+    from secret_guard.hooks import global_hook_state
+
+    return global_hook_state()
+
+
+GLOBAL_HOOK_FLIP: dict[str, list[str]] = {
+    "missing": ["install", "--global"],
+    "on": ["hook", "off", "--global"],
+    "off": ["hook", "on", "--global"],
+}
+
+
+def global_hook_flip_command(state: str) -> list[str]:
+    return list(GLOBAL_HOOK_FLIP[state])
+
+
+def action_base(action_key: str) -> list[str] | None:
+    """Base CLI args for an action under current system state.
+
+    [7] installs globally when no global hook is active yet, and the
+    repository-local hook otherwise — the row shows the exact command
+    that will run, so the choice is always visible.
+    """
+    entry = ACTIONS.get(action_key)
+    if entry is None or entry[1] is None:
+        return None
+    if action_key == "7":
+        if read_global_hook_state() == "missing":
+            return ["install", "--global"]
+        return ["install"]
+    return list(entry[1])
+
+
+def resolve_args(
+    action_key: str, toggles: dict[str, bool], *, base: list[str] | None = None,
+) -> list[str] | None:
     """Build the CLI args for `action_key` under the given toggle state.
 
     Toggle flags are appended only when the underlying command supports
     them and the flag is not already part of the action's base command.
     `Use Baseline` OFF appends `--no-baseline`.
     """
-    entry = ACTIONS.get(action_key)
-    if entry is None or entry[1] is None:
-        return None
-    args = list(entry[1])
+    if base is None:
+        entry = ACTIONS.get(action_key)
+        if entry is None or entry[1] is None:
+            return None
+        base = entry[1]
+    args = list(base)
     command = args[0]
     supported = SUPPORTED_FLAGS.get(command, frozenset())
     for key, (_label, flag, _on) in TOGGLES.items():
@@ -150,6 +189,9 @@ def render_menu(console, toggles: dict[str, bool]) -> None:
         label = Text()
         label.append(f"[{key}] ", style="bold cyan")
         label.append(description)
+        if key == "7":  # local vs global hook setup depends on system state
+            base = action_base(key)
+            display = format_command(base) if base else display
         grid.add_row(label, Text(display))
     for row in (1, 2):  # spacer rows keep the grid from feeling cramped
         grid.add_row(Text(""), Text(""))
@@ -178,7 +220,20 @@ def render_menu(console, toggles: dict[str, bool]) -> None:
     )
     console.print(panel)
     console.print(toggle_grid)
-    console.print(Text("Toggles apply to scan actions [1]-[5]; [B] OFF adds --no-baseline.", style="dim"))
+
+    state = read_global_hook_state()
+    g_line = Text()
+    g_line.append("[G] ", style="bold")
+    g_line.append("Global Hook: ")
+    if state == "missing":
+        g_line.append("Not Installed", style="yellow")
+    elif state == "on":
+        g_line.append("ON", style="green")
+    else:
+        g_line.append("OFF", style="dim")
+    console.print(g_line)
+
+    console.print(Text("Toggles apply to [1]-[5]; [B] OFF adds --no-baseline; [G] flips the global hook.", style="dim"))
     prompt = Text()
     prompt.append("Select ", style="bold")
     prompt.append("[0-8]", style="bold cyan")
@@ -215,13 +270,22 @@ def run_menu(console=None) -> int:
                 console.print("")
                 continue
             lowered = key.lower()
+            if lowered == "g":
+                args = global_hook_flip_command(read_global_hook_state())
+                console.print("")
+                console.print(f"$ {format_command(args)}", style="bold yellow")
+                code = run_command(args)
+                if code != 0:
+                    console.print(f"Global hook update failed (exit {code}).", style="red")
+                console.print("")
+                continue
             if lowered in TOGGLES:
                 toggles[lowered] = not toggles[lowered]
                 console.print("")
                 continue
             if key in ACTIONS:
                 console.print("")
-                args = resolve_args(key, toggles)
+                args = resolve_args(key, toggles, base=action_base(key))
                 if args is None:  # [0] Exit
                     return 0
                 console.print(f"$ {format_command(args)}", style="bold yellow")

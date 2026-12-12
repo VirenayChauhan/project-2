@@ -52,9 +52,12 @@ terminal — and pick a numbered action:
 Modifier toggles (`C` Ignore Comments, `T` Ignore Tests, `V` Live
 Verify, `B` Use Baseline — flip with a single keystroke) rewrite the
 command for scan actions `[1]`–`[5]`; `B` OFF appends `--no-baseline`.
-The exact resolved `secret-guard ...` command is printed before it runs,
-so the CLI syntax teaches itself, and the menu exits with the command's
-exit code (`0`/`1`/`2`).
+`[G] Global Hook: ON/OFF/Not Installed` is a live switch — one
+keystroke installs or flips global protection, and `[7]` picks local or
+global hook setup to match (its row shows the exact command that will
+run). The exact resolved `secret-guard ...` command is printed before it
+runs, so the CLI syntax teaches itself, and the menu exits with the
+command's exit code (`0`/`1`/`2`).
 
 Bare `secret-guard` (no arguments) opens the menu on a terminal and
 prints `--help` in non-interactive/CI shells. `secret-guard menu` without
@@ -160,6 +163,39 @@ Writes `.git/hooks/pre-commit` pointing at
 across platforms and virtualenvs). An existing hook is backed up to
 `pre-commit.bak` first. If `core.hooksPath` is set, the hook is written
 there instead.
+
+**Protect every repository** with `--global`:
+
+```bash
+secret-guard install --global    # ~/.git-hooks/pre-commit + global core.hooksPath
+secret-guard install --global --force   # take over a conflicting core.hooksPath
+```
+
+The global hook runs for every repository on the machine. It exits
+silently when the guard is toggled off (`secret-guard hook off`), and it
+always chains the repository's own `.git/hooks/pre-commit` first, so
+existing repo hooks keep working even though `core.hooksPath` bypasses
+them. If `core.hooksPath` already points at a custom directory,
+`install --global` refuses to hijack it (exit `2` with a warning) unless
+you pass `--force`; unrelated hook files are never overwritten without a
+`pre-commit.bak` backup.
+
+### `secret-guard hook`
+
+One-command toggling of the hook guard (`secretguard.enabled`) —
+disable the scanner for one repository or everywhere without
+uninstalling anything:
+
+```bash
+secret-guard hook off             # silence the guard here (local overrides global)
+secret-guard hook on              # re-enable it
+secret-guard hook off --global    # silence everywhere
+secret-guard hook status          # local + global: hook installed? guard ON/OFF
+```
+
+Scope: `--local` (default inside a repository), `--global` (default
+outside one). `status` always reports both scopes. Exit `0` on success,
+`2` on error.
 
 ### `secret-guard init`
 
@@ -296,7 +332,7 @@ secret-guard scan --verify     # findings annotated active/revoked/unknown
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.4.0
+    rev: v0.5.0
     hooks:
       - id: secret-guard
 ```
@@ -328,6 +364,10 @@ live read-only verification (`--verify`), parallel `--all` scanning.
 
 Shipped in v4: interactive Command Matrix (`secret-guard menu`) with
 modifier toggles and resolved-command preview.
+
+Shipped in v5: global hook installation (`install --global`) with
+repo-hook chaining, one-command toggling (`secret-guard hook
+on|off|status`), and the `[G]` switch in the menu.
 
 Future ideas:
 
