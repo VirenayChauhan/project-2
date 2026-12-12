@@ -29,3 +29,26 @@ def test_redact_spans():
 
 def test_redact_spans_no_spans():
     assert redact_spans("plain line", []) == "plain line"
+
+
+def test_redact_secret_span_masks_only_the_span():
+    assert redact_match("abcSECREText", (3, 9)) == "abc****ext"
+
+
+def test_redact_azure_masks_account_key_only():
+    conn = (
+        "DefaultEndpointsProtocol=https;AccountName=myacct;AccountKey="
+        + "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY="
+        + ";EndpointSuffix=core.windows.net"
+    )  # nosecret
+    assert redact_match(conn) == (
+        "DefaultEndpointsProtocol=https;AccountName=myacct;AccountKey=****;"
+        "EndpointSuffix=core.windows.net"
+    )
+
+
+def test_redact_azure_via_secret_span():
+    key = "QUJD" + "REVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY="  # nosecret
+    conn = "AccountName=x;AccountKey=" + key
+    start = conn.index(key)
+    assert redact_match(conn, (start, start + len(key))) == "AccountName=x;AccountKey=****"

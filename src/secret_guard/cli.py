@@ -1,11 +1,12 @@
 """Command-line interface (typer).
 
 Commands:
-  scan     Scan staged changes (default), all tracked changes, or a
-           commit range. Exit 1 if secrets are found, 0 if clean,
-           2 on operational errors.
-  install  Install the git pre-commit hook.
-  init     Create a default .secretguard.yml in the repo root.
+  scan          Scan staged changes (default), all tracked changes, or a
+                commit range. Exit 1 if secrets are found, 0 if clean,
+                2 on operational errors.
+  scan-history  Scan commit history and print purge/remediation commands.
+  install       Install the git pre-commit hook.
+  init          Create a default .secretguard.yml in the repo root.
 """
 
 from __future__ import annotations
@@ -28,8 +29,16 @@ from secret_guard.git_diff import (
     get_staged_lines,
     get_staged_paths,
 )
-from secret_guard.models import OperationalError
-from secret_guard.reporter import render_findings
+from secret_guard.history import check_git_version, commit_paths, history_records, is_shallow
+from secret_guard.models import OperationalError, is_blocking
+from secret_guard.reporter import (
+    GITHUB_SARIF_RESULT_CAP,
+    render_findings,
+    render_json,
+    render_remediation,
+    render_sarif,
+    remediation_commands,
+)
 from secret_guard.scanner import scan_lines
 
 app = typer.Typer(
@@ -68,15 +77,66 @@ def _main(version: bool = typer.Option(False, "--version", is_eager=True, help="
         raise typer.Exit()
 
 
+def _validate_choice(value: str, allowed: tuple[str, ...], flag: str) -> str:
+    if value not in allowed:
+        raise OperationalError(
+            f"Invalid value for {flag}: {value!r} (expected one of: {', '.join(allowed)})."
+        )
+    return value
+
+
+def _emit(
+    findings,
+    *,
+    fmt: str,
+    fail_on: str,
+    mode_label: str,
+    show_commit: bool = False,
+    commits_scanned: int | None = None,
+    remediation: str | None = None,
+    remediation_json: list[str] | None = None,
+) -> None:
+    if fmt == "table":
+        render_findings(findings, mode_label=mode_label, fail_on=fail_on, show_commit=show_commit)
+        if remediation:
+            typer.echo("")
+            typer.echo(remediation)
+    elif fmt == "json":
+        typer.echo(render_json(
+            findings, fail_on=fail_on, commits_scanned=commits_scanned,
+            remediation=remediation_json,
+        ))
+    else:  # sarif
+        typer.echo(render_sarif(findings, fail_on=fail_on))
+        if remediation:
+            # SARIF has no place for prose; keep stdout pure, humans read CI logs.
+            typer.echo(remediation, err=True)
+        if len(findings) > GITHUB_SARIF_RESULT_CAP:
+            typer.echo(
+                f"Warning: {len(findings)} results exceed GitHub's "
+                f"{GITHUB_SARIF_RESULT_CAP}-result SARIF upload limit; the upload will "
+                "be rejected. Narrow the scan (e.g. lower --limit).",
+                err=True,
+            )
+    raise typer.Exit(1 if any(is_blocking(f, fail_on) for f in findings) else 0)
+
+
 @app.command()
 def scan(
     staged: bool = typer.Option(True, "--staged/--no-staged", help="Scan staged changes (default)."),
     all_changes: bool = typer.Option(False, "--all", help="Scan all tracked changes vs HEAD (staged + unstaged)."),
     diff: str | None = typer.Option(None, "--diff", help="Scan a commit range, e.g. origin/main..HEAD (CI mode)."),
     config: Path | None = typer.Option(None, "--config", help="Path to a config file."),
+    format: str = typer.Option("table", "--format", help="Output format: table, json, or sarif."),
+    fail_on: str = typer.Option(
+        "low", "--fail-on",
+        help="Minimum severity that fails the scan: critical, high, medium, or low (default).",
+    ),
 ) -> None:
     """Scan for secrets. Exit 1 if any are found, 0 if clean, 2 on error."""
     try:
+        fmt = _validate_choice(format, ("table", "json", "sarif"), "--format")
+        fail = _validate_choice(fail_on, ("critical", "high", "medium", "low"), "--fail-on")
         if diff is not None and all_changes:
             raise OperationalError("--all and --diff are mutually exclusive.")
         cfg = load_config(config)
@@ -100,8 +160,55 @@ def scan(
     except OperationalError as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
-    render_findings(findings, mode_label=mode_label)
-    raise typer.Exit(1 if findings else 0)
+    _emit(findings, fmt=fmt, fail_on=fail, mode_label=mode_label)
+
+
+@app.command()
+def scan_history(
+    limit: int = typer.Option(100, "--limit", help="Number of commits to scan (first-parent history)."),
+    config: Path | None = typer.Option(None, "--config", help="Path to a config file."),
+    format: str = typer.Option("table", "--format", help="Output format: table, json, or sarif."),
+    fail_on: str = typer.Option(
+        "low", "--fail-on",
+        help="Minimum severity that fails the scan: critical, high, medium, or low (default).",
+    ),
+) -> None:
+    """Scan commit history for secrets and print purge/remediation commands.
+
+    Scans the first-parent history of HEAD so merge commits are shown as
+    their diff against the mainline (PR-merged secrets are caught exactly
+    once). Exit 1 if blocking findings, 0 if clean, 2 on error.
+    """
+    try:
+        fmt = _validate_choice(format, ("table", "json", "sarif"), "--format")
+        fail = _validate_choice(fail_on, ("critical", "high", "medium", "low"), "--fail-on")
+        check_git_version()
+        if is_shallow():
+            typer.echo(
+                "Warning: shallow clone detected — history scan only covers the "
+                "fetched commits (use 'fetch-depth: 0' in CI).",
+                err=True,
+            )
+        cfg = load_config(config)
+        records = history_records(limit)
+        findings = []
+        for sha, lines in records:
+            findings.extend(scan_lines(lines, cfg, paths=commit_paths(sha), commit=sha))
+    except OperationalError as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(2) from None
+
+    mode_label = f"commit history ({len(records)} commits)"
+    _emit(
+        findings,
+        fmt=fmt,
+        fail_on=fail,
+        mode_label=mode_label,
+        show_commit=True,
+        commits_scanned=len(records),
+        remediation=render_remediation(findings) if findings else None,
+        remediation_json=remediation_commands(findings) if findings else None,
+    )
 
 
 def _git(*args: str) -> str:

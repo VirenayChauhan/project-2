@@ -81,6 +81,67 @@ def test_google_and_sendgrid():
     assert_matches("sendgrid-api-key", "SG." + "A" * 22 + "." + "B" * 43)  # nosecret
 
 
+def test_gitlab_personal_token():
+    assert_matches("gitlab-personal-token", "glpat-" + "A" * 20)  # nosecret
+    # Routed tokens (e.g. for CI) carry extra dotted/dashed suffixes.
+    assert_matches("gitlab-personal-token", "glpat-" + "A" * 20 + "-Rr0ut3dTok3n")  # nosecret
+    assert_matches("gitlab-personal-token", "glpat-" + "A" * 20 + ".v2")  # nosecret
+    assert_no_match("gitlab-personal-token", "glpat-short")
+
+
+def test_npm_access_token():
+    assert_matches("npm-access-token", "npm_" + "A" * 36)  # nosecret
+    assert_no_match("npm-access-token", "npm_" + "A" * 20)
+    assert_no_match("npm-access-token", "xnpm_" + "A" * 36)
+
+
+def test_pypi_api_token():
+    assert_matches("pypi-api-token", "pypi-" + "A" * 60)  # nosecret
+    assert_no_match("pypi-api-token", "pypi-" + "A" * 20)
+
+
+def test_azure_storage_connection_string():
+    conn = (
+        "DefaultEndpointsProtocol=https;AccountName=myacct;AccountKey="
+        + "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY="
+        + ";EndpointSuffix=core.windows.net"
+    )  # nosecret
+    assert_matches("azure-storage-connection-string", conn)
+    rule = find_rule("azure-storage-connection-string")
+    match = rule.pattern.search(conn)
+    assert match.group("account_key") == "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWY="  # nosecret
+    assert rule.redact_group == "account_key"
+    assert_no_match("azure-storage-connection-string", "DefaultEndpointsProtocol=https;AccountName=myacct")
+
+
+def test_twilio_api_key():
+    assert_matches("twilio-api-key", "SK" + "A1b2C3d4" * 4)  # nosecret
+    assert_no_match("twilio-api-key", "SKU" + "A1b2C3d4" * 4)  # no word-boundary match
+    assert_no_match("twilio-api-key", "SK" + "A1b2C3d4" * 3)  # too short
+    assert find_rule("twilio-api-key").context_keywords == ("twilio",)
+
+
+def test_mailgun_api_key():
+    assert_matches("mailgun-api-key", "key-" + "aB9" * 10 + "xY")  # 32 chars
+    assert_no_match("mailgun-api-key", "monkey-" + "a" * 32)  # word-boundary blocks
+    assert_no_match("mailgun-api-key", "key-" + "a" * 31)  # too short
+
+
+def test_gcp_service_account():
+    assert_matches("gcp-service-account", '"type": "service_account"')  # nosecret
+    assert_matches("gcp-service-account", "'type':'service_account'")  # nosecret
+    assert_matches("gcp-service-account", '"type":"service_account"')  # nosecret
+    assert_no_match("gcp-service-account", '"type": "authorized_user"')
+    assert find_rule("gcp-service-account").severity == "medium"
+
+
+def test_database_uri_redact_group():
+    rule = find_rule("database-uri")
+    assert rule.redact_group == "password"
+    match = rule.pattern.search("postgres://user:pass123" + "@db.example.com/mydb")  # nosecret
+    assert match.group("password") == "pass123"
+
+
 def test_custom_rules():
     config = Config(custom_rules=[
         CustomRule(id="internal", pattern=r"INTERNAL_[A-Z0-9]{20,}", severity="medium", description="Internal token"),

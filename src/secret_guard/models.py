@@ -39,3 +39,12 @@ class Finding:
     redacted_snippet: str = ""
     start_col: int | None = None
     end_col: int | None = None
+    commit: str | None = None  # set by scan-history; None for working-tree scans
+
+
+SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+
+
+def is_blocking(finding: Finding, fail_on: str) -> bool:
+    """True if this finding meets or exceeds the --fail-on threshold."""
+    return SEVERITY_RANK[finding.severity] >= SEVERITY_RANK[fail_on]
