@@ -513,7 +513,23 @@ def _pick_repo(repos, console=None) -> str | None:
             return custom or None
         if choice in valid:
             return repos[int(choice) - 1].name_with_owner
-        console.print("Invalid selection. Enter a number, [M], or [0].", style="red")
+        # Accept a repository name as well: "owner/name" or just "name".
+        needle = choice.lower()
+        exact = [r for r in repos if r.name_with_owner.lower() == needle]
+        if len(exact) == 1:
+            return exact[0].name_with_owner
+        short = [
+            r for r in repos
+            if r.name_with_owner.split("/", 1)[-1].lower() == needle
+        ]
+        if len(short) == 1:
+            return short[0].name_with_owner
+        if len(short) > 1:
+            console.print(
+                "Ambiguous name. Use owner/name or the number.", style="red"
+            )
+            continue
+        console.print("Invalid selection. Enter a number, a repo name, [M], or [0].", style="red")
 
 
 def _default_clone_root() -> Path:

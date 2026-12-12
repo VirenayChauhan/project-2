@@ -237,7 +237,7 @@ def render_menu(console, toggles: dict[str, bool]) -> None:
     console.print(Text("Toggles apply to [1]-[5]; [B] OFF adds --no-baseline; [G] flips the global hook.", style="dim"))
     prompt = Text()
     prompt.append("Select ", style="bold")
-    prompt.append("[0-8]", style="bold cyan")
+    prompt.append("[0-9]", style="bold cyan")
     prompt.append(" (or ", style="bold")
     prompt.append("C/T/V/B", style="bold")
     prompt.append(" to toggle): ", style="bold")
@@ -247,8 +247,9 @@ def render_menu(console, toggles: dict[str, bool]) -> None:
 def run_menu(console=None) -> int:
     """Run the interactive matrix. Returns the process exit code.
 
-    One selected action runs, and the menu exits with that command's
-    exit code. [0]/ESC exit 0. Ctrl+C and EOF exit 0 cleanly.
+    After each action the grid returns, so several tasks can run in one
+    session. The menu exits with the LAST action's exit code (default 0
+    before any action runs) via [0], ESC, Ctrl+C, or EOF.
     """
     if not _stdin_isatty():
         sys.stderr.write("Error: interactive menu requires a terminal (TTY).\n")
@@ -259,6 +260,7 @@ def run_menu(console=None) -> int:
 
         console = Console()
     toggles = default_toggles()
+    last_code = 0
     try:
         while True:
             render_menu(console, toggles)
@@ -266,7 +268,7 @@ def run_menu(console=None) -> int:
             if key in ("\x03", "\x04", "\x1b", ""):  # Ctrl+C / Ctrl+D / ESC / EOF
                 console.print("")
                 console.print("Goodbye.")
-                return 0
+                return last_code
             if key in ("\r", "\n"):
                 console.print("")
                 continue
@@ -288,13 +290,15 @@ def run_menu(console=None) -> int:
                 console.print("")
                 args = resolve_args(key, toggles, base=action_base(key))
                 if args is None:  # [0] Exit
-                    return 0
+                    return last_code
                 console.print(f"$ {format_command(args)}", style="bold yellow")
-                return run_command(args)
+                last_code = run_command(args)
+                console.print("")
+                continue
             shown = repr(key) if key.isprintable() else "control key"
             console.print("")
-            console.print(f"Invalid choice: {shown}. Enter 0-8, or C/T/V/B to toggle.", style="red")
+            console.print(f"Invalid choice: {shown}. Enter 0-9, or C/T/V/B to toggle.", style="red")
     except (KeyboardInterrupt, EOFError):
         console.print("")
         console.print("Goodbye.")
-        return 0
+        return last_code

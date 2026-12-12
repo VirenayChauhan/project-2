@@ -153,7 +153,7 @@ def test_invalid_choice_handling(monkeypatch):
     assert menu.run_menu(console) == 0
     out = buffer_of(console)
     assert out.count("Invalid choice") == 3
-    assert "Enter 0-8, or C/T/V/B to toggle" in out
+    assert "Enter 0-9, or C/T/V/B to toggle" in out
 
 
 # ---- Ctrl+C / EOF / control keys ----
@@ -338,3 +338,31 @@ def test_menu_action9_dispatches_connect(monkeypatch):
     monkeypatch.setattr(menu, "run_command", lambda args: calls.append(args) or 0)
     assert menu.run_menu(fake_console()) == 0
     assert calls == [["connect"]]
+
+
+# ---- looping grid (v0.7.0: the matrix returns after each action) ----
+
+def test_menu_loops_back_after_action(monkeypatch):
+    calls = []
+    monkeypatch.setattr(menu, "getchar", key_reader(["1", "0"]))
+    monkeypatch.setattr(menu, "run_command", lambda args: calls.append(args) or 0)
+    console = fake_console()
+    assert menu.run_menu(console) == 0
+    assert calls == [["scan"]]
+    out = buffer_of(console)
+    # The grid was rendered again after the action, then [0] exited.
+    assert out.count("Scan Staged Changes") >= 2
+    assert "Goodbye." not in out
+
+
+def test_menu_exit_code_is_last_actions(monkeypatch):
+    codes = iter([2, 1])
+    monkeypatch.setattr(menu, "getchar", key_reader(["3", "1", "0"]))
+    monkeypatch.setattr(menu, "run_command", lambda args: next(codes))
+    assert menu.run_menu(fake_console()) == 1  # LAST action's code, not the first
+
+
+def test_menu_eof_returns_last_action_code(monkeypatch):
+    monkeypatch.setattr(menu, "getchar", key_reader(["1"]))
+    monkeypatch.setattr(menu, "run_command", lambda args: 1)
+    assert menu.run_menu(fake_console()) == 1

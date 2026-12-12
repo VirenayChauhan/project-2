@@ -397,3 +397,25 @@ def test_clone_root_creation_failure_clean_error(monkeypatch, tmp_path):
     out = _combined_output(result)
     assert "cannot create clone directory" in out
     assert out.count("Error:") == 1
+
+
+# ---- picker accepts repository names (v0.7.0) ----
+
+def test_pick_repo_accepts_short_name(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda prompt="": "alpha")
+    assert _pick_repo(make_repos()) == "octo/alpha"
+
+
+def test_pick_repo_accepts_owner_slash_name(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda prompt="": "OCTO/BETA")
+    assert _pick_repo(make_repos()) == "octo/beta"
+
+
+def test_pick_repo_ambiguous_name_reprompts(monkeypatch):
+    repos = make_repos() + [
+        ghr.Repo("dev/alpha", "https://github.com/dev/alpha", "main", False),
+    ]
+    answers = iter(["alpha", "2"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    console_re = _pick_repo(repos)
+    assert console_re == "octo/beta"
