@@ -67,12 +67,26 @@ def harden_streams() -> None:
 
 # ---- accent-colored output (lazy rich) ----
 
+def _isatty(file) -> bool:
+    try:
+        return bool(file.isatty())
+    except Exception:
+        return False
+
+
 def accent_console(err: bool = False, file=None, **kwargs):
     """Rich console whose default text renders in :data:`ACCENT`."""
     from rich.console import Console
 
     if file is None:
         file = sys.stderr if err else sys.stdout
+    if "color_system" not in kwargs and _isatty(file):
+        # Autodetection can classify a capable ANSI console as 16-color
+        # ("windows"/"standard"), which downconverts #ff69b4 to a washed-out
+        # gray/red. Real terminals get the forced truecolor path so the accent
+        # is byte-exact; pipes and captures stay plain (non-tty auto detection
+        # keeps them color-free).
+        kwargs["color_system"] = "truecolor"
     return Console(file=file, style=ACCENT, **kwargs)
 
 

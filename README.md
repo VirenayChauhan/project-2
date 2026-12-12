@@ -47,8 +47,9 @@ is not on your PATH.
 
 Running `secret-guard` with no arguments opens the interactive menu on
 a terminal (in scripts/pipes it prints `--help` instead). This is the
-Command Matrix — text renders in hot pink (`#ff69b4`) on truecolor
-terminals, with status colors (green/red/yellow) kept:
+Command Matrix — text renders in hot pink (`#ff69b4`; the truecolor path
+is forced on real terminals so the exact shade shows on any ANSI console),
+with status colors (green/red/yellow) kept:
 
 ```
                ─── secret-guard Command Matrix ───
@@ -664,7 +665,7 @@ secret-guard scan --verify     # findings annotated active/revoked/unknown
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.8.1
+    rev: v0.8.2
     hooks:
       - id: secret-guard
 ```
