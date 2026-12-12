@@ -46,6 +46,7 @@ terminal — and pick a numbered action:
 [6] Create / Refresh Baseline      secret-guard baseline
 [7] Install Pre-Commit Hook        secret-guard install
 [8] Initialize .secretguard.yml    secret-guard init
+[9] Connect GitHub Repo (Picker)   secret-guard connect
 [0] Exit
 ```
 
@@ -197,6 +198,31 @@ Scope: `--local` (default inside a repository), `--global` (default
 outside one). `status` always reports both scopes. Exit `0` on success,
 `2` on error.
 
+### `secret-guard connect`
+
+One command to protect a GitHub repository — no typing URLs, no manual
+`gh` setup (`secret-guard setup-github` is an alias):
+
+```bash
+secret-guard connect                  # interactive picker of your GitHub repos
+secret-guard connect owner/repo       # or a Git URL, or a local path
+secret-guard connect --sarif          # workflow uploads to GitHub Code Scanning
+secret-guard connect --no-hook --no-push
+```
+
+With no `REPO` on a terminal, a numbered table lists your repositories
+(visibility + default branch) with `[M] custom path/URL` and
+`[0] Cancel`. Missing GitHub CLI? You are offered the native installer
+(`winget` / `brew` / `apt` / `dnf`) and a one-question `gh auth login`
+browser flow. With `GITHUB_TOKEN`/`GH_TOKEN` set, the stdlib API fallback
+is used instead. The selected repository is cloned if needed, then set
+up in one pass: `.secretguard.yml`, the pre-commit hook (`--no-hook` to
+skip), and `.github/workflows/secret-guard.yml` (`--sarif` adds the
+Code Scanning upload). Finally it asks
+`[y/N] Commit and push .github/workflows/secret-guard.yml to GitHub now?`
+(`--yes` to assume yes, `--no-push` to never) so Actions starts
+protecting the repo immediately. Exit `0` on success/cancel, `2` on error.
+
 ### `secret-guard init`
 
 Creates a default `.secretguard.yml` in the repository root. No-op if one
@@ -332,7 +358,7 @@ secret-guard scan --verify     # findings annotated active/revoked/unknown
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.5.0
+    rev: v0.6.0
     hooks:
       - id: secret-guard
 ```
@@ -368,6 +394,10 @@ modifier toggles and resolved-command preview.
 Shipped in v5: global hook installation (`install --global`) with
 repo-hook chaining, one-command toggling (`secret-guard hook
 on|off|status`), and the `[G]` switch in the menu.
+
+Shipped in v6: interactive GitHub repository picker (`secret-guard
+connect` / `setup-github`) with guided `gh` install/login and one-step
+repo setup (config + hook + CI workflow + optional push).
 
 Future ideas:
 
