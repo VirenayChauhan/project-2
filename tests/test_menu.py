@@ -366,3 +366,121 @@ def test_menu_eof_returns_last_action_code(monkeypatch):
     monkeypatch.setattr(menu, "getchar", key_reader(["1"]))
     monkeypatch.setattr(menu, "run_command", lambda args: 1)
     assert menu.run_menu(fake_console()) == 1
+
+
+# ---- [R] working repo (v0.8.0: actions run in a chosen repository) ----
+
+def test_run_command_passes_cwd(monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(menu.subprocess, "run", fake_run)
+    assert menu.run_command(["scan"], cwd="/tmp/x") == 0
+    assert seen.get("cwd") == "/tmp/x"
+
+
+def test_find_repo_root_walks_up(tmp_path):
+    (tmp_path / ".git").mkdir()
+    inner = tmp_path / "a" / "b"
+    inner.mkdir(parents=True)
+    assert menu._find_repo_root(inner) == tmp_path
+    assert menu._find_repo_root(tmp_path.parent / "nope-xyz") is None
+
+
+def test_menu_r_selects_repo_and_actions_run_there(monkeypatch):
+    from pathlib import Path
+
+    calls = []
+    monkeypatch.setattr(menu, "discover_repos", lambda: [("octo/alpha", Path("/repos/alpha"))])
+    answers = iter(["2"])  # [1] is "current folder"; [2] is octo/alpha
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    monkeypatch.setattr(menu, "getchar", key_reader(["r", "1", "9", "0"]))
+    monkeypatch.setattr(
+        menu, "run_command",
+        lambda args, cwd=None: calls.append((args, cwd)) or 0,
+    )
+    console = fake_console()
+    assert menu.run_menu(console) == 0
+    assert calls == [
+        (["scan"], "/repos/alpha"),       # [1] runs in the working repo
+        (["connect"], None),              # [9] keeps its own repo handling
+    ]
+    assert "Working repo: octo/alpha" in buffer_of(console)
+
+
+def test_menu_auto_prompts_outside_repo(monkeypatch):
+    from pathlib import Path
+
+    calls = []
+    monkeypatch.setattr(menu, "_find_repo_root", lambda p: None)
+    monkeypatch.setattr(menu, "discover_repos", lambda: [("octo/alpha", Path("/repos/alpha"))])
+    answers = iter(["1"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    monkeypatch.setattr(menu, "getchar", key_reader(["3", "0"]))
+    monkeypatch.setattr(
+        menu, "run_command",
+        lambda args, cwd=None: calls.append((args, cwd)) or 0,
+    )
+    console = fake_console()
+    assert menu.run_menu(console) == 0
+    assert calls == [(["scan", "--all"], "/repos/alpha")]
+    assert "Working repo: octo/alpha" in buffer_of(console)
+
+
+def test_menu_auto_prompt_cancel_shows_hint(monkeypatch):
+    monkeypatch.setattr(menu, "_find_repo_root", lambda p: None)
+    monkeypatch.setattr(menu, "discover_repos", lambda: [])
+    monkeypatch.setattr("builtins.input", lambda prompt="": "0")
+    monkeypatch.setattr(menu, "getchar", key_reader(["0"]))
+    console = fake_console()
+    assert menu.run_menu(console) == 0
+    out = buffer_of(console)
+    assert "press [R] to pick one" in out
+
+
+def test_menu_no_auto_prompt_inside_repo(monkeypatch):
+    def no_input(prompt=""):
+        raise AssertionError("picker must not open inside a repository")
+
+    monkeypatch.setattr(menu, "_find_repo_root", lambda p: __import__("pathlib").Path("/repos/here"))
+    monkeypatch.setattr("builtins.input", no_input)
+    monkeypatch.setattr(menu, "getchar", key_reader(["0"]))
+    assert menu.run_menu(fake_console()) == 0
+
+
+def test_pick_working_repo_by_name(monkeypatch):
+    from pathlib import Path
+
+    import io
+
+    from rich.console import Console
+
+    choices = [
+        ("octo/alpha", Path("/repos/alpha")),
+        ("octo/beta", Path("/repos/beta")),
+    ]
+    answers = iter(["beta"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    console = Console(file=io.StringIO(), width=80, color_system=None)
+    assert menu._pick_working_repo(console, choices) == ("octo/beta", Path("/repos/beta"))
+
+
+def test_repo_display_name_uses_origin_remote(git_repo):
+    assert menu.repo_display_name(git_repo) == git_repo.name
+    import subprocess as sp
+
+    sp.run(["git", "remote", "add", "origin", "https://github.com/octo/demo.git"],
+           cwd=git_repo, check=True, capture_output=True)
+    assert menu.repo_display_name(git_repo) == "octo/demo"
+
+
+def test_render_menu_shows_working_repo_line():
+    console = fake_console()
+    menu.render_menu(console, menu.default_toggles(), workname="octo/alpha")
+    out = buffer_of(console)
+    assert "Working repo: octo/alpha" in out
+    for line in out.splitlines():
+        assert len(line) <= 80

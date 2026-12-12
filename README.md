@@ -70,9 +70,10 @@ Command Matrix:
   [C] Ignore Comments: OFF    [T] Ignore Tests: OFF
   [V] Live Verify: OFF        [B] Use Baseline: ON
   [G] Global Hook: ON
+  [R] Working repo: current folder
   Toggles apply to [1]-[5]; [B] OFF adds --no-baseline; [G] flips the
-  global hook.
-  Select [0-9] (or C/T/V/B to toggle):
+  global hook; [R] picks which repository the actions run against.
+  Select [0-9] (or C/T/V/B to toggle, R to pick a repo):
 ```
 
 Pick an action by number; the exact command is shown
@@ -82,6 +83,14 @@ action's exit code** via `[0]`, `Esc`, `Ctrl+C`, or `EOF`. The
 `[C]`/`[T]`/`[V]`/`[B]` keys toggle modifiers for `[1]`–`[5]`
 (combine as many as you like), and `[G]` flips the global pre-commit
 hook without leaving the menu.
+
+**`[R]` makes the grid location-independent:** press `R` to pick which
+repository the actions run against (your local clones under
+`%USERPROFILE%\Documents\GitHub`, plus the current folder when it is a
+repo). Open the menu outside a Git repository — say, from
+`C:\Windows\System32` — and the repo picker appears immediately;
+cancel and a hint line points you at `[R]`. Actions `[1]`–`[8]` run in
+the selected repository; `[9]` connect keeps managing clones itself.
 
 ### 2. Connect a GitHub repository — every step
 
@@ -307,8 +316,10 @@ and the `connect` picker need a real terminal. In scripts, call the
 target command directly, or pass a repo:
 `secret-guard connect owner/repo`.
 
-**`Error: not inside a Git repository.`** — run from inside a repo, or
-pass the repo path/URL to `connect`.
+**`Error: not inside a Git repository.`** — the action needs a repo.
+Press `[R]` in the menu to pick one of your connected repos (the menu
+offers this automatically when it opens outside a repository), or
+`cd` into a repo first, or pass the repo path/URL to `connect`.
 
 **`core.hooksPath is already set to '...'`** — another global hook
 manager owns `core.hooksPath`; pass `--force` to take over (its hooks
@@ -652,7 +663,7 @@ secret-guard scan --verify     # findings annotated active/revoked/unknown
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.7.0
+    rev: v0.8.0
     hooks:
       - id: secret-guard
 ```
