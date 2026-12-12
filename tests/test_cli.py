@@ -14,9 +14,11 @@ def _combined_output(result):
     """Stdout + stderr across click versions (separate capture in 8.2+)."""
     parts = [result.output]
     try:
-        parts.append(result.stderr)
+        err = result.stderr
     except (ValueError, AttributeError):
-        pass
+        return result.output
+    if err and err not in result.output:
+        parts.append(err)  # only if not already mixed into output
     return "\n".join(parts)
 
 AWS_KEY = "AKIA" + "1234567890ABCDEF"  # nosecret
@@ -158,6 +160,78 @@ def test_version():
 
 
 ENTROPY_TOKEN = "aB3dEf7hJkLmNpQrStUvWxYz0123456789+/AB"  # nosecret
+
+WIN_SECRET = "key = \"" + "AKIA" + "1234567890ABCDEF" + "\""  # nosecret
+
+
+def test_scan_outside_repo_clean_error(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["scan"])
+    assert result.exit_code == 2
+    combined = _combined_output(result)
+    assert combined.strip() == "Error: not inside a Git repository."
+    assert "usage:" not in combined
+    assert "unknown option" not in combined
+
+
+def test_scan_all_outside_repo_clean_error(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(app, ["scan", "--all"])
+    assert result.exit_code == 2
+    combined = _combined_output(result)
+    assert combined.strip() == "Error: not inside a Git repository."
+    assert "usage:" not in combined
+    assert "unknown option" not in combined
+
+
+def test_scan_utf16le_bom_file_secret(git_repo, monkeypatch):
+    # PowerShell '>' redirection writes UTF-16LE with a BOM; git calls the
+    # file binary and the text diff skips it entirely.
+    (git_repo / "win.py").write_bytes(WIN_SECRET.encode("utf-16"))
+    git(git_repo, "add", "win.py")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan"])
+    assert result.exit_code == 1
+    combined = _combined_output(result)
+    assert "AKIA" in combined  # detected and redacted
+    assert AWS_KEY not in combined
+
+
+def test_scan_utf16le_modified_file_secret(git_repo, monkeypatch):
+    stage(git_repo, "win.py", "old line\n")
+    git(git_repo, "commit", "-q", "-m", "init")
+    (git_repo / "win.py").write_bytes(("old line\n" + WIN_SECRET + "\n").encode("utf-16"))
+    git(git_repo, "add", "win.py")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan"])
+    assert result.exit_code == 1
+    assert AWS_KEY not in _combined_output(result)
+
+
+def test_scan_all_utf16le_bom_file_secret(git_repo, monkeypatch):
+    (git_repo / "win.py").write_bytes(WIN_SECRET.encode("utf-16"))
+    git(git_repo, "add", "win.py")
+    git(git_repo, "commit", "-q", "-m", "add win")
+    monkeypatch.chdir(git_repo)
+    result = runner.invoke(app, ["scan", "--all"])
+    assert result.exit_code == 1
+    assert AWS_KEY not in _combined_output(result)
+
+
+def test_scan_all_finds_committed_secret(git_repo, monkeypatch):
+    # --all audits every tracked file, not just changes vs HEAD.
+    stage(git_repo, "app.py", f'key = "{AWS_KEY}"\n')
+    git(git_repo, "commit", "-q", "-m", "leak")
+    monkeypatch.chdir(git_repo)
+    assert runner.invoke(app, ["scan"]).exit_code == 0  # nothing staged
+    assert runner.invoke(app, ["scan", "--all"]).exit_code == 1
+
+
+def test_scan_all_true_binary_still_skipped(git_repo, monkeypatch):
+    (git_repo / "img.png").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4)
+    git(git_repo, "add", "img.png")
+    monkeypatch.chdir(git_repo)
+    assert runner.invoke(app, ["scan", "--all"]).exit_code == 0
 
 
 def test_scan_format_json(git_repo, monkeypatch):

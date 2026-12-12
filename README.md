@@ -36,7 +36,7 @@ Scans for secrets and prints a table of findings.
 
 ```bash
 secret-guard scan                          # staged changes (default)
-secret-guard scan --all                    # staged + unstaged vs HEAD
+secret-guard scan --all                    # every tracked file (full content)
 secret-guard scan --diff origin/main..HEAD # commit range (CI mode)
 secret-guard scan --format sarif           # SARIF v2.1.0 on stdout
 secret-guard scan --fail-on high           # only high/critical findings block
@@ -112,7 +112,10 @@ already exists.
 
 Two engines run on every added line. Forbidden filenames are checked
 per file — including empty files and deletion-only changes, which
-produce no added lines at all:
+produce no added lines at all. Text files with a UTF-16/UTF-32 BOM
+(e.g. PowerShell `>` redirection output on Windows, which git calls
+"binary") are decoded and scanned like any other text; only true
+binaries — NUL-byte blobs without such a BOM — are skipped:
 
 1. **Regex rules** (high confidence): AWS access keys, GitHub tokens
    (`ghp_…`, `github_pat_…`), Stripe, OpenAI, Anthropic, Slack tokens and
@@ -187,7 +190,7 @@ files (images, archives, fonts, …). Forbidden filenames always win over
 # .pre-commit-config.yaml
 repos:
   - repo: https://github.com/VirenayChauhan/project-2
-    rev: v0.2.1
+    rev: v0.2.2
     hooks:
       - id: secret-guard
 ```
