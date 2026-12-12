@@ -124,7 +124,7 @@ def _emit(
 @app.command()
 def scan(
     staged: bool = typer.Option(True, "--staged/--no-staged", help="Scan staged changes (default)."),
-    all_changes: bool = typer.Option(False, "--all", help="Scan all tracked changes vs HEAD (staged + unstaged)."),
+    all_changes: bool = typer.Option(False, "--all", help="Scan all tracked files (full working-tree content)."),
     diff: str | None = typer.Option(None, "--diff", help="Scan a commit range, e.g. origin/main..HEAD (CI mode)."),
     config: Path | None = typer.Option(None, "--config", help="Path to a config file."),
     format: str = typer.Option("table", "--format", help="Output format: table, json, or sarif."),
@@ -147,7 +147,7 @@ def scan(
         elif all_changes:
             lines = get_all_lines()
             paths = get_all_paths()
-            mode_label = "all tracked changes"
+            mode_label = "all tracked files"
         else:
             if not staged:
                 raise OperationalError(
@@ -221,7 +221,7 @@ def _git(*args: str) -> str:
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", errors="replace").strip()
         if "not a git repository" in stderr:
-            raise OperationalError("Not inside a git repository. Run this from a git working tree.")
+            raise OperationalError("not inside a Git repository.")
         raise OperationalError(f"git {' '.join(args)} failed: {stderr or 'unknown error'}")
     return result.stdout.decode("utf-8", errors="replace").strip()
 

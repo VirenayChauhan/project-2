@@ -6,17 +6,27 @@ lines are returned — deletions are ignored by design (removing a secret
 is good and must never block a commit).
 
 Hardening:
+- `git rev-parse --is-inside-work-tree` is verified before any git
+  command runs, so a non-repo yields one clean error line instead of
+  git's usage/help dump.
 - `--no-ext-diff --no-textconv` so a malicious `.gitattributes` cannot
   turn the scanner into arbitrary code execution.
 - Output decoded with `errors="replace"` so non-UTF-8 files can't crash us.
 - A byte cap guards against pathological staged diffs.
+
+Windows note: UTF-16/UTF-32 BOM text (PowerShell `>` redirection output)
+is classified as binary by git; those blobs are decoded and scanned like
+any other text instead of silently skipped. NUL-byte blobs without a
+UTF-16/32 BOM stay skipped as true binaries.
 """
 
 from __future__ import annotations
 
 import codecs
+import difflib
 import re
 import subprocess
+from pathlib import Path
 
 from secret_guard.models import AddedLine, OperationalError
 
@@ -26,18 +36,39 @@ GIT_TIMEOUT_SECONDS = 60
 _HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def _run_git(cmd: list[str]) -> bytes:
+def _ensure_work_tree() -> None:
+    """Fail cleanly outside a git work tree.
+
+    Without this, `git diff` falls back to --no-index mode outside a
+    repo and `git diff --cached` dumps a 100-line usage error.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            capture_output=True, timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except FileNotFoundError:
+        raise OperationalError("git executable not found on PATH. Install git and try again.") from None
+    except subprocess.TimeoutExpired:
+        raise OperationalError("git command timed out.") from None
+    if result.returncode != 0 or result.stdout.strip() != b"true":
+        raise OperationalError("not inside a Git repository.")
+
+
+def _run_git(cmd: list[str], label: str | None = None) -> bytes:
+    _ensure_work_tree()
+    label = label or " ".join(cmd[:2])
     try:
         result = subprocess.run(cmd, capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
     except FileNotFoundError:
         raise OperationalError("git executable not found on PATH. Install git and try again.") from None
     except subprocess.TimeoutExpired:
-        raise OperationalError("git diff timed out.") from None
+        raise OperationalError(f"{label} timed out.") from None
     if result.returncode != 0:
         stderr = result.stderr.decode("utf-8", errors="replace").strip()
         if "not a git repository" in stderr:
-            raise OperationalError("Not inside a git repository. Run this from a git working tree.")
-        raise OperationalError(f"git diff failed: {stderr or 'unknown error'}")
+            raise OperationalError("not inside a Git repository.")
+        raise OperationalError(f"{label} failed: {stderr or 'unknown error'}")
     return result.stdout
 
 
@@ -81,21 +112,147 @@ def _run_git_names(diff_args: list[str]) -> list[str]:
     return [p for p in out.split("\0") if p]
 
 
-def _diff_lines(diff_args: list[str]) -> list[AddedLine]:
-    return parse_diff(_run_git_diff(diff_args))
+def _decode_bom(data: bytes) -> str | None:
+    """Decode a UTF-16/UTF-32 BOM-prefixed blob; None if not BOM text.
+
+    Git classifies UTF-16/32 text as binary (NUL bytes), which would let
+    PowerShell-created files bypass the scanner entirely. BOM-tagged
+    text is decoded and scanned; NUL-byte blobs without such a BOM stay
+    skipped as true binaries.
+    """
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return data.decode("utf-32", errors="replace")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    return None
+
+
+def _added_lines_between(old_text: str, new_text: str, path: str) -> list[AddedLine]:
+    """Lines added in `new_text` vs `old_text` (deletions never block)."""
+    old_lines = old_text.splitlines()
+    new_lines = new_text.splitlines()
+    added: list[AddedLine] = []
+    matcher = difflib.SequenceMatcher(a=old_lines, b=new_lines, autojunk=False)
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("insert", "replace"):
+            added.extend(AddedLine(path, j + 1, new_lines[j]) for j in range(j1, j2))
+    return added
+
+
+_BINARY_FILES_RE = re.compile(r"^Binary files (.+) and (.+) differ\r?$")
+
+
+def _binary_paths(diff_text: str) -> list[str]:
+    """Paths git flagged as binary (new-file side; deletions excluded)."""
+    paths = []
+    for line in diff_text.split("\n"):
+        m = _BINARY_FILES_RE.match(line)
+        if m:
+            path = _parse_new_path(m.group(2))
+            if path is not None:
+                paths.append(path)
+    return paths
+
+
+def _blob(revspec: str) -> bytes | None:
+    try:
+        return _run_git(["git", "cat-file", "blob", revspec], label="git cat-file")
+    except OperationalError:
+        return None
+
+
+def _repo_toplevel() -> Path:
+    out = _run_git(["git", "rev-parse", "--show-toplevel"], label="git rev-parse")
+    return Path(out.decode("utf-8", errors="replace").strip())
+
+
+def _worktree_bytes(path: str) -> bytes | None:
+    try:
+        return (_repo_toplevel() / path).read_bytes()
+    except OSError:
+        return None
+
+
+def _bom_supplement(diff_text: str, old_bytes, new_bytes) -> list[AddedLine]:
+    """Scan BOM-tagged (git-"binary") files the text diff skipped."""
+    added: list[AddedLine] = []
+    for path in _binary_paths(diff_text):
+        new_data = new_bytes(path)
+        if not new_data:
+            continue
+        new_text = _decode_bom(new_data)
+        if new_text is None:
+            continue  # true binary (no UTF-16/32 BOM)
+        old_data = old_bytes(path) or b""
+        old_text = _decode_bom(old_data) or old_data.decode("utf-8", errors="replace")
+        added.extend(_added_lines_between(old_text, new_text, path))
+    return added
+
+
+def _diff_lines(diff_args: list[str], old_bytes, new_bytes) -> list[AddedLine]:
+    text = _run_git_diff(diff_args)
+    lines = parse_diff(text)
+    lines.extend(_bom_supplement(text, old_bytes, new_bytes))
+    return lines
 
 
 def get_staged_lines() -> list[AddedLine]:
-    """Added lines in the index (`git diff --cached`)."""
-    return _diff_lines(["--cached"])
+    """Added lines in the index (`git diff --cached`), incl. BOM text files."""
+    return _diff_lines(
+        ["--cached"],
+        old_bytes=lambda p: _blob(f"HEAD:{p}"),
+        new_bytes=lambda p: _blob(f":{p}"),
+    )
+
+
+def _tracked_paths() -> list[str]:
+    """All tracked paths (`git ls-files`), repo-root-relative."""
+    stdout = _run_git(["git", "ls-files", "--full-name", "-z"], label="git ls-files")
+    if len(stdout) > MAX_DIFF_BYTES:
+        raise OperationalError(
+            f"Diff exceeds the {MAX_DIFF_BYTES // (1024 * 1024)}MB safety cap; scan aborted."
+        )
+    return [p for p in stdout.decode("utf-8", errors="replace").split("\0") if p]
 
 
 def get_all_lines() -> list[AddedLine]:
-    """Added lines across staged + unstaged tracked changes vs HEAD."""
-    if _head_exists():
-        return _diff_lines(["HEAD"])
-    # No commits yet: everything tracked is staged by definition.
-    return _diff_lines(["--cached"])
+    """Full content of every tracked file (working tree) — `scan --all`.
+
+    Whole-file audit mode: every line is scanned at its real line number.
+    BOM-tagged UTF-16/32 text is decoded; lockfiles and true binaries
+    (NUL-byte blobs without a UTF-16/32 BOM) are skipped.
+    """
+    # Lazy import keeps this module independent of the scanner package.
+    from secret_guard.scanner import is_builtin_ignored
+
+    root = _repo_toplevel()
+    added: list[AddedLine] = []
+    total = 0
+    for path in _tracked_paths():
+        if is_builtin_ignored(path):
+            continue
+        try:
+            file = root / path
+            if not file.is_file():
+                continue  # submodules, broken symlinks
+            data = file.read_bytes()
+        except OSError:
+            continue
+        total += len(data)
+        if total > MAX_DIFF_BYTES:
+            raise OperationalError(
+                f"Tracked files exceed the {MAX_DIFF_BYTES // (1024 * 1024)}MB safety cap; "
+                "add ignore: patterns in .secretguard.yml to narrow the scan."
+            )
+        text = _decode_bom(data)
+        if text is None:
+            if b"\0" in data[:8000]:
+                continue  # true binary
+            text = data.decode("utf-8", errors="replace")
+        added.extend(
+            AddedLine(path, i + 1, line) for i, line in enumerate(text.splitlines())
+        )
+    return added
 
 
 def _validate_range(range_str: str) -> str:
@@ -104,9 +261,25 @@ def _validate_range(range_str: str) -> str:
     return range_str
 
 
+def _split_range(range_str: str) -> tuple[str | None, str | None]:
+    """(old_rev, new_rev) for a range; new_rev None means the work tree."""
+    if "..." in range_str:
+        old, new = range_str.split("...", 1)
+    elif ".." in range_str:
+        old, new = range_str.split("..", 1)
+    else:
+        old, new = range_str, ""
+    return (old or None, new or None)
+
+
 def get_range_lines(range_str: str) -> list[AddedLine]:
     """Added lines in a commit range, e.g. `origin/main..HEAD` (CI mode)."""
-    return _diff_lines([_validate_range(range_str)])
+    old_rev, new_rev = _split_range(_validate_range(range_str))
+    return _diff_lines(
+        [range_str],
+        old_bytes=(lambda p: _blob(f"{old_rev}:{p}")) if old_rev else (lambda p: None),
+        new_bytes=(lambda p: _blob(f"{new_rev}:{p}")) if new_rev else _worktree_bytes,
+    )
 
 
 def get_staged_paths() -> list[str]:
@@ -115,10 +288,8 @@ def get_staged_paths() -> list[str]:
 
 
 def get_all_paths() -> list[str]:
-    """All paths across staged + unstaged tracked changes vs HEAD."""
-    if _head_exists():
-        return _run_git_names(["HEAD"])
-    return _run_git_names(["--cached"])
+    """All tracked paths (`git ls-files`) — the `scan --all` universe."""
+    return _tracked_paths()
 
 
 def get_range_paths(range_str: str) -> list[str]:
