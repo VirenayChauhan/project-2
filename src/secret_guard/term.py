@@ -12,6 +12,11 @@ from __future__ import annotations
 
 import sys
 
+# Accent for all default-white console text (user-locked hot pink). Text
+# with an explicit style (green/red/yellow/dim/cyan) keeps its color;
+# machine formats (JSON/SARIF) never go through this module's printers.
+ACCENT = "#ff69b4"
+
 # Fallbacks are chosen to read naturally and to be pure ASCII, so a degraded
 # string is guaranteed to encode on every codepage.
 _FALLBACK = {
@@ -58,3 +63,34 @@ def harden_streams() -> None:
             reconfigure(errors="replace")
         except (LookupError, OSError, ValueError):
             pass
+
+
+# ---- accent-colored output (lazy rich) ----
+
+def accent_console(err: bool = False, file=None, **kwargs):
+    """Rich console whose default text renders in :data:`ACCENT`."""
+    from rich.console import Console
+
+    if file is None:
+        file = sys.stderr if err else sys.stdout
+    return Console(file=file, style=ACCENT, **kwargs)
+
+
+def say(text: str = "", *, err: bool = False, end: str = "\n", file=None, **kwargs) -> None:
+    """Human-facing output in the accent color.
+
+    Markup-safe (hostile ``[brackets]`` in file names print literally)
+    and never wraps, so single-line error contracts hold byte-for-byte
+    when color is disabled (tests, pipes).
+    """
+    from rich.text import Text
+
+    accent_console(err=err, file=file, soft_wrap=True, **kwargs).print(
+        Text(str(text)), end=end
+    )
+
+
+def ask(prompt: str, file=None, **kwargs) -> str:
+    """Accent-colored line prompt; returns the entered text."""
+    say(prompt, end="", file=file, **kwargs)
+    return input("")

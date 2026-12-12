@@ -65,7 +65,7 @@ from secret_guard.reporter import (
     remediation_commands,
 )
 from secret_guard.scanner import scan_lines
-from secret_guard.term import harden_streams, safe
+from secret_guard.term import ask, harden_streams, safe, say
 from secret_guard.verify import verify_findings
 
 app = typer.Typer(
@@ -113,13 +113,13 @@ def _main(
 ) -> None:
     harden_streams()
     if version:
-        typer.echo(f"secret-guard {__version__}")
+        say(f"secret-guard {__version__}")
         raise typer.Exit()
     if ctx.invoked_subcommand is None:
         if _stdout_isatty():
             from secret_guard.menu import run_menu
             raise typer.Exit(run_menu())
-        typer.echo(ctx.get_help())
+        say(ctx.get_help())
         raise typer.Exit()
 
 
@@ -150,13 +150,13 @@ def _emit(
             show_commit=show_commit, show_status=show_status,
         )
         if baseline_suppressed:
-            typer.echo(safe(
+            say(safe(
                 f"(Baseline: {baseline_suppressed} known finding(s) suppressed — "
                 f"run 'secret-guard baseline' to refresh.)"
             ))
         if remediation:
-            typer.echo("")
-            typer.echo(safe(remediation))
+            say("")
+            say(safe(remediation))
     elif fmt == "json":
         typer.echo(render_json(
             findings, fail_on=fail_on, commits_scanned=commits_scanned,
@@ -167,9 +167,9 @@ def _emit(
         typer.echo(render_sarif(findings, fail_on=fail_on))
         if remediation:
             # SARIF has no place for prose; keep stdout pure, humans read CI logs.
-            typer.echo(remediation, err=True)
+            say(remediation, err=True)
         if len(findings) > GITHUB_SARIF_RESULT_CAP:
-            typer.echo(
+            say(
                 f"Warning: {len(findings)} results exceed GitHub's "
                 f"{GITHUB_SARIF_RESULT_CAP}-result SARIF upload limit; the upload will "
                 "be rejected. Narrow the scan (e.g. lower --limit).",
@@ -250,7 +250,7 @@ def scan(
         baseline = None if no_baseline else load_baseline()
         findings, suppressed = filter_baseline(findings, baseline)
     except OperationalError as e:
-        typer.echo(f"Error: {e}", err=True)
+        say(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
     _emit(
         findings, fmt=fmt, fail_on=fail, mode_label=mode_label,
@@ -283,7 +283,7 @@ def scan_history(
         fail = _validate_choice(fail_on, ("critical", "high", "medium", "low"), "--fail-on")
         check_git_version()
         if is_shallow():
-            typer.echo(
+            say(
                 safe(
                     "Warning: shallow clone detected — history scan only covers the "
                     "fetched commits (use 'fetch-depth: 0' in CI).",
@@ -299,7 +299,7 @@ def scan_history(
         baseline = None if no_baseline else load_baseline()
         findings, suppressed = filter_baseline(findings, baseline)
     except OperationalError as e:
-        typer.echo(f"Error: {e}", err=True)
+        say(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
 
     mode_label = f"commit history ({len(records)} commits)"
@@ -339,9 +339,9 @@ def baseline(
         findings = scan_lines(lines, cfg, paths=paths)
         count = write_baseline(findings, output)
     except OperationalError as e:
-        typer.echo(f"Error: {e}", err=True)
+        say(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
-    typer.echo(f"Baseline written: {output} ({count} finding(s) recorded).")
+    say(f"Baseline written: {output} ({count} finding(s) recorded).")
     raise typer.Exit(0)
 
 
@@ -500,14 +500,14 @@ def _pick_repo(repos, console=None) -> str | None:
     valid = {str(i) for i in range(1, len(repos) + 1)}
     while True:
         try:
-            choice = input("Select repository: ").strip()
+            choice = ask("Select repository: ").strip()
         except (EOFError, KeyboardInterrupt):
             return None
         if choice in ("0", ""):
             return None
         if choice.lower() == "m":
             try:
-                custom = input("Repository path or URL: ").strip()
+                custom = ask("Repository path or URL: ").strip()
             except (EOFError, KeyboardInterrupt):
                 return None
             return custom or None
@@ -597,10 +597,10 @@ def _resolve_or_clone(target: str) -> Path:
     dest = dest_parent / name
     if dest.is_dir():
         if dest_parent != here:
-            typer.echo(f"Current directory is not writable; using existing {dest}.")
+            say(f"Current directory is not writable; using existing {dest}.")
         return dest.resolve()
     if dest_parent != here:
-        typer.echo(f"Current directory is not writable; cloning into {dest}.")
+        say(f"Current directory is not writable; cloning into {dest}.")
 
     gh = ghr.find_gh()
     if gh and ghr.gh_authenticated(gh):
@@ -637,9 +637,10 @@ def _run_connect(
 
     interactive = _connect_interactive()
     if repo is None and not interactive:
-        sys.stderr.write(
+        say(
             "Error: interactive repository picker requires a terminal (TTY); "
-            "pass a repo path/URL directly (secret-guard connect owner/repo).\n"
+            "pass a repo path/URL directly (secret-guard connect owner/repo).",
+            err=True,
         )
         return 2
     try:
@@ -650,37 +651,37 @@ def _run_connect(
                 raise OperationalError("No GitHub repositories found for this account.")
             target = _pick_repo(repos)
             if target is None:
-                typer.echo("Cancelled.")
+                say("Cancelled.")
                 return 0
 
         repo_dir = _resolve_or_clone(target)
-        typer.echo(f"Setting up secret-guard in {repo_dir}")
+        say(f"Setting up secret-guard in {repo_dir}")
         os.chdir(repo_dir)
 
         config_path = Path(".secretguard.yml")
         if config_path.exists():
-            typer.echo(f"Config already exists at {config_path}")
+            say(f"Config already exists at {config_path}")
         else:
             config_path.write_text(DEFAULT_CONFIG, encoding="utf-8")
-            typer.echo(f"Created {config_path}")
+            say(f"Created {config_path}")
 
         if not no_hook:
             hook_path = _hooks_dir() / "pre-commit"
             status, backup_message = write_hook(hook_path, render_local_hook())
             if backup_message:
-                typer.echo(backup_message)
+                say(backup_message)
             if status == "unchanged":
-                typer.echo(f"Hook already installed at {hook_path}")
+                say(f"Hook already installed at {hook_path}")
             else:
-                typer.echo(f"Installed pre-commit hook at {hook_path}")
+                say(f"Installed pre-commit hook at {hook_path}")
 
         workflow_path = Path(".github/workflows/secret-guard.yml")
         if workflow_path.exists():
-            typer.echo(f"Workflow already exists at {workflow_path}")
+            say(f"Workflow already exists at {workflow_path}")
         else:
             workflow_path.parent.mkdir(parents=True, exist_ok=True)
             workflow_path.write_text(render_workflow(sarif=sarif), encoding="utf-8")
-            typer.echo(f"Created {workflow_path}")
+            say(f"Created {workflow_path}")
 
         do_push = yes
         if not do_push and not no_push and interactive:
@@ -698,12 +699,12 @@ def _run_connect(
                 if result.returncode != 0:
                     detail = (result.stderr or result.stdout or "").strip()
                     raise OperationalError(f"push to GitHub failed: {detail or ' '.join(args)}")
-            typer.echo("Pushed .github/workflows/secret-guard.yml to GitHub.")
+            say("Pushed .github/workflows/secret-guard.yml to GitHub.")
     except OperationalError as e:
-        typer.echo(f"Error: {e}", err=True)
+        say(f"Error: {e}", err=True)
         return 2
     except (KeyboardInterrupt, EOFError):
-        typer.echo("")
+        say("")
         return 0
     return 0
 
@@ -760,26 +761,26 @@ def install(
         try:
             messages = install_global(force=force)
         except OperationalError as e:
-            typer.echo(f"Error: {e}", err=True)
+            say(f"Error: {e}", err=True)
             raise typer.Exit(2) from None
         for message in messages:
-            typer.echo(message)
+            say(message)
         raise typer.Exit(0)
 
     try:
         hooks_dir = _hooks_dir()
     except OperationalError as e:
-        typer.echo(f"Error: {e}", err=True)
+        say(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
 
     hook_path = hooks_dir / "pre-commit"
     status, backup_message = write_hook(hook_path, render_local_hook())
     if backup_message:
-        typer.echo(backup_message)
+        say(backup_message)
     if status == "unchanged":
-        typer.echo(f"Hook already installed at {hook_path}")
+        say(f"Hook already installed at {hook_path}")
         raise typer.Exit(0)
-    typer.echo(f"Installed pre-commit hook at {hook_path}")
+    say(f"Installed pre-commit hook at {hook_path}")
 
 
 @app.command()
@@ -806,7 +807,7 @@ def hook(
         in_repo = hooks_in_repo()
         if act == "status":
             for line in hook_status_lines(in_repo):
-                typer.echo(line)
+                say(line)
             raise typer.Exit(0)
         if global_:
             scope = "global"
@@ -818,9 +819,9 @@ def hook(
             raise OperationalError("--local requires a Git repository.")
         set_enabled(act == "on", scope=scope)
     except OperationalError as e:
-        typer.echo(f"Error: {e}", err=True)
+        say(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
-    typer.echo(f"secret-guard hook: {'ON' if act == 'on' else 'OFF'} ({scope})")
+    say(f"secret-guard hook: {'ON' if act == 'on' else 'OFF'} ({scope})")
     raise typer.Exit(0)
 
 
@@ -830,11 +831,11 @@ def init() -> None:
     try:
         root = Path(_git("rev-parse", "--show-toplevel"))
     except OperationalError as e:
-        typer.echo(f"Error: {e}", err=True)
+        say(f"Error: {e}", err=True)
         raise typer.Exit(2) from None
     config_path = root / ".secretguard.yml"
     if config_path.exists():
-        typer.echo(f"Config already exists at {config_path}")
+        say(f"Config already exists at {config_path}")
         raise typer.Exit(0)
     config_path.write_text(DEFAULT_CONFIG, encoding="utf-8")
-    typer.echo(f"Created {config_path}")
+    say(f"Created {config_path}")
