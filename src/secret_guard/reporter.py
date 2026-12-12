@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from secret_guard import __version__
 from secret_guard.models import SEVERITY_RANK, Finding, is_blocking
-from secret_guard.term import safe
+from secret_guard.term import accent_console, safe
 
 _SEVERITY_STYLES = {
     "critical": "bold red",
@@ -48,11 +48,10 @@ def render_findings(
     show_commit: bool = False,
     show_status: bool = False,
 ) -> None:
-    from rich.console import Console
     from rich.table import Table
     from rich.text import Text
 
-    console = Console()
+    console = accent_console()
     if not findings:
         console.print(safe(f"[green]✓[/green] No secrets detected in {mode_label}."))
         return

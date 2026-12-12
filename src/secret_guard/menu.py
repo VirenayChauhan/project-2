@@ -29,6 +29,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from secret_guard.term import accent_console, ask, say
+
 
 def getchar() -> str:
     """Read one keystroke without waiting for Enter (cross-platform).
@@ -246,7 +248,7 @@ def _pick_working_repo(console, choices) -> tuple[str, Path] | None:
         console.print(f"  [{i}] {name}  ({path})")
     while True:
         try:
-            choice = input("Select repository: ").strip()
+            choice = ask("Select repository: ").strip()
         except (EOFError, KeyboardInterrupt):
             return None
         if choice in ("0", ""):
@@ -356,13 +358,11 @@ def run_menu(console=None) -> int:
     before any action runs) via [0], ESC, Ctrl+C, or EOF.
     """
     if not _stdin_isatty():
-        sys.stderr.write("Error: interactive menu requires a terminal (TTY).\n")
+        say("Error: interactive menu requires a terminal (TTY).", err=True)
         return 2
 
     if console is None:
-        from rich.console import Console
-
-        console = Console()
+        console = accent_console()
     toggles = default_toggles()
     last_code = 0
     outside = _find_repo_root(Path.cwd()) is None

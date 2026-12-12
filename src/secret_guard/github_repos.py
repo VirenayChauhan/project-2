@@ -30,6 +30,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
+from secret_guard.term import ask
+
 from secret_guard import __version__
 from secret_guard.models import OperationalError
 
@@ -63,7 +65,7 @@ def ask_yes_no(prompt: str, default: bool) -> bool:
     """Ask a [Y/n] / [y/N] question on the terminal. EOF -> default."""
     suffix = "[Y/n] " if default else "[y/N] "
     try:
-        answer = input(f"{suffix}{prompt} ").strip().lower()
+        answer = ask(f"{suffix}{prompt} ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         return default
     if not answer:
